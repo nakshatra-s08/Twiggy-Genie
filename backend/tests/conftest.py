@@ -93,13 +93,78 @@ def clean_db(migrated_engine) -> Generator[Session, None, None]:
         session.rollback()
         if migrated_engine.dialect.name == "postgresql":
             session.execute(
-                text("TRUNCATE TABLE dishes, restaurants, user_profiles, users CASCADE")
+                text(
+                    "TRUNCATE TABLE order_items, orders, confirmations, cart_items, carts, "
+                    "dishes, restaurants, user_profiles, users CASCADE"
+                )
             )
         else:
-            session.execute(text("DELETE FROM dishes"))
-            session.execute(text("DELETE FROM restaurants"))
-            session.execute(text("DELETE FROM user_profiles"))
-            session.execute(text("DELETE FROM users"))
+            for table in (
+                "order_items",
+                "orders",
+                "confirmations",
+                "cart_items",
+                "carts",
+                "dishes",
+                "restaurants",
+                "user_profiles",
+                "users",
+            ):
+                session.execute(text(f"DELETE FROM {table}"))
+        session.commit()
+        session.close()
+
+
+@pytest.fixture(scope="module")
+def seeded_engine(migrated_engine):
+    """Ensure the isolated test DB has the full 120/3000 catalogue seeded once per module."""
+    from scripts.seed_database import seed_from_directory
+
+    TestingSession = sessionmaker(
+        bind=migrated_engine,
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+        class_=Session,
+    )
+    with TestingSession() as session:
+        seed_from_directory(session, BACKEND_ROOT / "data")
+    return migrated_engine
+
+
+@pytest.fixture()
+def user_clean_db(seeded_engine) -> Generator[Session, None, None]:
+    """Keep seeded catalogue intact while clearing user-owned tables after each test."""
+    TestingSession = sessionmaker(
+        bind=seeded_engine,
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+        class_=Session,
+    )
+    session = TestingSession()
+    try:
+        yield session
+    finally:
+        session.rollback()
+        if seeded_engine.dialect.name == "postgresql":
+            session.execute(
+                text(
+                    "TRUNCATE TABLE order_items, orders, confirmations, cart_items, carts, "
+                    "user_profiles, users CASCADE"
+                )
+            )
+        else:
+            for table in (
+                "order_items",
+                "orders",
+                "confirmations",
+                "cart_items",
+                "carts",
+                "user_profiles",
+                "users",
+            ):
+                session.execute(text(f"DELETE FROM {table}"))
         session.commit()
         session.close()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -9,6 +10,17 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+# Documented city-centre fallback coordinates computed as the arithmetic mean
+# of the 20 restaurants per city in twiggy_genie_v1/restaurants.json.
+CITY_CENTRES: dict[str, tuple[float, float]] = {
+    "bengaluru": (12.9680, 77.5871),
+    "chennai": (13.0689, 80.2747),
+    "delhi": (28.6225, 77.2146),
+    "hyderabad": (17.3892, 78.4804),
+    "mumbai": (19.0590, 72.8782),
+    "pune": (18.5116, 73.8745),
+}
 
 
 def normalize_database_url(url: str) -> str:
@@ -44,6 +56,23 @@ class Settings(BaseSettings):
     cors_origins: str = Field(default="http://localhost:5173", alias="CORS_ORIGINS")
     dataset_dir: Path = Field(default=BACKEND_DIR / "data", alias="DATASET_DIR")
 
+    # Commerce engine configuration (Phase 2)
+    assumed_delivery_speed_kmh: float = Field(
+        default=22.0, alias="ASSUMED_DELIVERY_SPEED_KMH", gt=0
+    )
+    delivery_fee_inr: Decimal = Field(
+        default=Decimal("0.00"), alias="DELIVERY_FEE_INR", ge=0
+    )
+    confirmation_ttl_seconds: int = Field(
+        default=300, alias="CONFIRMATION_TTL_SECONDS", gt=0
+    )
+    high_value_threshold_inr: Decimal = Field(
+        default=Decimal("2000.00"), alias="HIGH_VALUE_THRESHOLD_INR", gt=0
+    )
+    mcp_enable_dns_rebinding_protection: bool = Field(
+        default=False, alias="MCP_ENABLE_DNS_REBINDING_PROTECTION"
+    )
+
     @field_validator("database_url")
     @classmethod
     def _normalize_db_url(cls, value: str) -> str:
@@ -62,7 +91,7 @@ class Settings(BaseSettings):
 
     @field_validator("jwt_secret_key")
     @classmethod
-    def _validate_secret_length(cls, value: str, info) -> str:  # type: ignore[no-untyped-def]
+    def _validate_secret_length(cls, value: str) -> str:
         if not value or not value.strip():
             raise ValueError("JWT_SECRET_KEY must not be empty")
         return value

@@ -1,18 +1,27 @@
-"""FastAPI application entrypoint for Twiggy Genie (Phase 1)."""
+"""FastAPI application entrypoint for Twiggy Genie (Phases 1 & 2)."""
 
 from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.routing import Route
 
+from app.api.cart import router as cart_router
 from app.api.eval import router as eval_router
+from app.api.orders import router as orders_router
 from app.api.profile import router as profile_router
+from app.api.restaurants import router as restaurants_router
 from app.auth.routes import router as auth_router
+from app.commerce.errors import CommerceError
 from app.config import get_settings
 from app.database.connection import check_database_connection
+from app.mcp.server import build_mcp_asgi_app, create_mcp_server
 
 
 def _error_response(
@@ -25,20 +34,29 @@ def _error_response(
 
 
 def create_app() -> FastAPI:
-    """Create and configure the FastAPI application instance."""
+    """Create and configure the FastAPI application instance with mounted /mcp server."""
     settings = get_settings()
+    mcp_server = create_mcp_server()
+    mcp_asgi_app = build_mcp_asgi_app(mcp_server)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        async with mcp_server.session_manager.run():
+            yield
 
     application = FastAPI(
         title="Twiggy Genie API",
-        version="0.1.0",
+        version="0.2.0",
         description=(
-            "Phase 1 backend foundation for Twiggy Genie: PostgreSQL schema, "
-            "dataset ingestion, JWT authentication, profile management, and "
-            "evaluation-token provisioning."
+            "Twiggy Genie modular monolith: PostgreSQL catalogue, JWT authentication, "
+            "commerce engine (restaurants, menus, cart, ETA, confirmations, orders), "
+            "and Streamable HTTP MCP server at /mcp."
         ),
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=lifespan,
     )
+    application.state.mcp_server = mcp_server
 
     application.add_middleware(
         CORSMiddleware,
@@ -47,6 +65,10 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @application.exception_handler(CommerceError)
+    async def commerce_exception_handler(_request: Request, exc: CommerceError) -> JSONResponse:
+        return _error_response(exc.status_code, exc.code, exc.message, exc.details)
 
     @application.exception_handler(HTTPException)
     async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
@@ -111,9 +133,30 @@ def create_app() -> FastAPI:
             content={"status": "ok", "database": "connected", "env": settings.app_env},
         )
 
+    # Register REST routers (Phases 1 & 2)
     application.include_router(auth_router)
     application.include_router(profile_router)
     application.include_router(eval_router)
+    application.include_router(restaurants_router)
+    application.include_router(cart_router)
+    application.include_router(orders_router)
+
+    # Register exact /mcp Streamable HTTP endpoint (no 307 redirect on POST /mcp)
+    application.router.routes.append(
+        Route(
+            "/mcp",
+            endpoint=mcp_asgi_app,
+            methods=["GET", "POST", "DELETE", "OPTIONS"],
+        )
+    )
+    application.router.routes.append(
+        Route(
+            "/mcp/",
+            endpoint=mcp_asgi_app,
+            methods=["GET", "POST", "DELETE", "OPTIONS"],
+        )
+    )
+
     return application
 
 

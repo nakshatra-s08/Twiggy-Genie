@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.schemas import ProfileResponse, ProfileUpdateRequest
+from app.commerce.confirmation import invalidate_user_confirmations
 from app.database.models import User, UserProfile
 
 
@@ -48,6 +49,9 @@ def update_user_profile(
         raise ProfileNotFoundError("User profile not found")
 
     fields_set = payload.model_fields_set
+    should_invalidate_confirmations = bool(
+        fields_set & {"city", "address", "latitude", "longitude", "diet", "allergens"}
+    )
 
     if "full_name" in fields_set and payload.full_name is not None:
         user.full_name = payload.full_name
@@ -68,6 +72,8 @@ def update_user_profile(
     try:
         session.add(user)
         session.add(profile)
+        if should_invalidate_confirmations:
+            invalidate_user_confirmations(session, user.id)
         session.commit()
         session.refresh(user)
         session.refresh(profile)

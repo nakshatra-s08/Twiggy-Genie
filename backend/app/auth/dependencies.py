@@ -51,3 +51,14 @@ def get_current_user(
         )
 
     return user
+
+
+def get_optional_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> User | None:
+    """Return authenticated user if Bearer token is provided; validate strictly if present."""
+    if credentials is None:
+        return None
+    return get_current_user(credentials=credentials, db=db, settings=settings)
