@@ -89,9 +89,13 @@ Implemented in `app/commerce/eta.py`:
    - Computes canonical SHA-256 `cart_snapshot_hash` over `{restaurant_id, sorted items (dish_id, qty, unit_price), subtotal, delivery_fee, total, delivery_address, delivery_city}`.
    - Invalidates prior unconsumed confirmations for the cart.
    - Issues a 192-bit URL-safe `confirmation_id` expiring in `CONFIRMATION_TTL_SECONDS` (default `300s` / 5 min).
-   - If `total > HIGH_VALUE_THRESHOLD_INR` (`2000.00`): sets `requires_high_value_confirmation: true` and issues a **separate** 192-bit `high_value_confirmation_id`. Orders **exactly `₹2,000.00`** do not trigger the extra requirement.
-2. **Any cart mutation** (`add_to_cart`, `update_cart_item`, `remove_cart_item`) increments `carts.version` and sets `invalidated_at` on all unconsumed confirmations.
-3. **`place_order(confirmation_id, high_value_confirmation_id?)`**:
+   - If `total > HIGH_VALUE_THRESHOLD_INR` (`2000.00`): sets `requires_high_value_confirmation: true` and does **NOT** generate or return `high_value_confirmation_id`. Orders **exactly `₹2,000.00`** do not trigger the extra requirement.
+2. **Any cart mutation** (`add_to_cart`, `update_cart_item`, `remove_cart_item`) or profile change (`diet`, `allergens`, `city`, `address`, `latitude`, `longitude`) increments `carts.version` (for cart edits) and sets `invalidated_at` on all unconsumed confirmations, invalidating both preview and any issued high-value approval.
+3. **`POST /api/orders/confirm-high-value`** (authenticated REST endpoint; **not** an MCP tool — kept at exact 8 MCP tools):
+   - Must only be triggered by an explicit user approval interaction showing the exact order total.
+   - Authenticates user, locks `confirmations` and `carts` (`SELECT ... FOR UPDATE`), verifies existence, ownership, not consumed, not invalidated, not expired, `requires_high_value_confirm=true`, no token already issued, unchanged `cart.version`, live eligibility/availability, `total > ₹2,000.00`, matching `total_snapshot` + SHA-256 `cart_snapshot_hash`, and optional `approved_total == total`.
+   - Only then mints and returns a distinct 192-bit `high_value_confirmation_id`.
+4. **`place_order(confirmation_id, high_value_confirmation_id?)`**:
    - Single PostgreSQL transaction with `SELECT ... FOR UPDATE` on both `confirmations` and `carts`.
    - Verifies: exists, ownership, not consumed, not invalidated, not expired, cart still `ACTIVE`, `cart.version` matches, restaurant still open, every item still eligible under current profile, live DB prices/total/snapshot hash match (`secrets.compare_digest`).
    - If `total > ₹2,000.00`, requires matching `high_value_confirmation_id` (`secrets.compare_digest`); if missing/wrong, raises `HIGH_VALUE_CONFIRMATION_REQUIRED` **without consuming** the confirmation.

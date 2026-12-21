@@ -11,6 +11,7 @@ from app.auth.dependencies import get_current_user
 from app.commerce.orders import (
     advance_order_status,
     cancel_order,
+    confirm_high_value_order,
     list_orders,
     place_order,
     preview_order,
@@ -19,6 +20,8 @@ from app.commerce.orders import (
 from app.commerce.schemas import (
     CancelOrderRequest,
     CancelOrderResult,
+    ConfirmHighValueRequest,
+    ConfirmHighValueResponse,
     OrderListResult,
     OrderPreviewView,
     OrderView,
@@ -45,6 +48,28 @@ def create_order_preview(
 ) -> OrderPreviewView:
     max_budget = payload.max_budget if payload is not None else None
     return preview_order(db, current_user.id, settings, max_budget=max_budget)
+
+
+@router.post(
+    "/confirm-high-value",
+    response_model=ConfirmHighValueResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Explicitly approve a high-value (> ₹2,000) order preview and issue its approval token",
+)
+def approve_high_value_order(
+    payload: ConfirmHighValueRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ConfirmHighValueResponse:
+    """Must only be invoked from an explicit user approval interaction showing the exact total."""
+    return confirm_high_value_order(
+        db,
+        current_user.id,
+        settings,
+        confirmation_id=payload.confirmation_id,
+        approved_total=payload.approved_total,
+    )
 
 
 @router.post(

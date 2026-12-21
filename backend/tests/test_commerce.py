@@ -432,13 +432,16 @@ def test_concurrent_order_placement_creates_only_one_order(
     assert len(orders_in_db) == 1
 
 
-# --- 5. High-Value ₹2,000 Additional Confirmation Rule ---
+# --- 5. High-Value ₹2,000 Additional Confirmation Rule (Separate Approval Endpoint) ---
 
 
 def test_high_value_order_threshold_below_exact_and_above(
-    client: TestClient, user_clean_db: Session
+    client: TestClient, seeded_engine, user_clean_db: Session
 ) -> None:
-    # Create a dedicated ₹500 test dish price temporarily on D0001 and restore after test
+    from app.commerce.orders import place_order
+    from app.config import get_settings
+
+    # Set D0001 price to exactly ₹500.00 temporarily and restore in finally
     dish = user_clean_db.get(Dish, "D0001")
     assert dish is not None
     orig_price = dish.price
@@ -447,73 +450,218 @@ def test_high_value_order_threshold_below_exact_and_above(
         user_clean_db.commit()
 
         tok = _make_eval_token(client, diet="veg", budget=400)
+        tok_other = _make_eval_token(client, diet="veg", budget=400)
+        user_id = uuid.UUID(
+            client.get("/api/auth/me", headers=_auth_header(tok)).json()["user"]["id"]
+        )
 
-        # Below ₹2,000 (3 x 500 = 1500) -> single confirmation OK
-        client.post("/api/cart/items", headers=_auth_header(tok), json={"dish_id": "D0001", "quantity": 3})
+        # (11) Below ₹2,000 (3 x 500 = 1500) -> single confirmation OK, no hv token field
+        client.post(
+            "/api/cart/items", headers=_auth_header(tok), json={"dish_id": "D0001", "quantity": 3}
+        )
         p_below = client.post("/api/orders/preview", headers=_auth_header(tok)).json()
         assert Decimal(str(p_below["total"])) == Decimal("1500.00")
         assert p_below["requires_high_value_confirmation"] is False
-        assert p_below["high_value_confirmation_id"] is None
-        assert client.post(
-            "/api/orders", headers=_auth_header(tok), json={"confirmation_id": p_below["confirmation_id"]}
-        ).status_code == 201
+        assert "high_value_confirmation_id" not in p_below
+        assert (
+            client.post(
+                "/api/orders",
+                headers=_auth_header(tok),
+                json={"confirmation_id": p_below["confirmation_id"]},
+            ).status_code
+            == 201
+        )
 
-        # Exactly ₹2,000 (4 x 500 = 2000) -> single confirmation OK
-        client.post("/api/cart/items", headers=_auth_header(tok), json={"dish_id": "D0001", "quantity": 4})
+        # (11) Exactly ₹2,000 (4 x 500 = 2000) -> single confirmation OK; confirm-high-value rejects
+        client.post(
+            "/api/cart/items", headers=_auth_header(tok), json={"dish_id": "D0001", "quantity": 4}
+        )
         p_exact = client.post("/api/orders/preview", headers=_auth_header(tok)).json()
         assert Decimal(str(p_exact["total"])) == Decimal("2000.00")
         assert p_exact["requires_high_value_confirmation"] is False
-        assert client.post(
-            "/api/orders", headers=_auth_header(tok), json={"confirmation_id": p_exact["confirmation_id"]}
-        ).status_code == 201
+        assert "high_value_confirmation_id" not in p_exact
+        not_req = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok),
+            json={"confirmation_id": p_exact["confirmation_id"]},
+        )
+        assert not_req.status_code == 400
+        assert not_req.json()["error"]["code"] == "HIGH_VALUE_CONFIRMATION_NOT_REQUIRED"
+        assert (
+            client.post(
+                "/api/orders",
+                headers=_auth_header(tok),
+                json={"confirmation_id": p_exact["confirmation_id"]},
+            ).status_code
+            == 201
+        )
 
-        # Above ₹2,000 (5 x 500 = 2500) -> additional explicit confirmation required
-        client.post("/api/cart/items", headers=_auth_header(tok), json={"dish_id": "D0001", "quantity": 5})
+        # (1 & 12) Above ₹2,000 (5 x 500 = 2500) -> preview does NOT issue a usable approval token
+        client.post(
+            "/api/cart/items", headers=_auth_header(tok), json={"dish_id": "D0001", "quantity": 5}
+        )
         p_above = client.post("/api/orders/preview", headers=_auth_header(tok)).json()
         assert Decimal(str(p_above["total"])) == Decimal("2500.00")
         assert p_above["requires_high_value_confirmation"] is True
-        hv_token = p_above["high_value_confirmation_id"]
-        assert hv_token and hv_token != p_above["confirmation_id"]
+        assert "high_value_confirmation_id" not in p_above
+        conf_id = p_above["confirmation_id"]
+        conf_row = user_clean_db.scalar(
+            select(Confirmation).where(Confirmation.confirmation_id == conf_id)
+        )
+        assert conf_row is not None
+        assert conf_row.high_value_confirmation_id is None
 
-        # Without hv token -> blocked (409) WITHOUT consuming confirmation
+        # (2) Placement without high-value approval is rejected WITHOUT consuming confirmation
         no_hv = client.post(
             "/api/orders",
             headers=_auth_header(tok),
-            json={"confirmation_id": p_above["confirmation_id"]},
+            json={"confirmation_id": conf_id},
         )
         assert no_hv.status_code == 409
         assert no_hv.json()["error"]["code"] == "HIGH_VALUE_CONFIRMATION_REQUIRED"
+        user_clean_db.refresh(conf_row)
+        assert conf_row.consumed_at is None
+        assert conf_row.high_value_confirmed_at is None
 
-        # Wrong hv token -> blocked
-        bad_hv = client.post(
+        # (3) Approval endpoint requires authentication
+        unauth = client.post(
+            "/api/orders/confirm-high-value",
+            json={"confirmation_id": conf_id, "approved_total": "2500.00"},
+        )
+        assert unauth.status_code == 401
+
+        # (4) Another user cannot obtain approval for someone else's confirmation
+        other_user = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok_other),
+            json={"confirmation_id": conf_id, "approved_total": "2500.00"},
+        )
+        assert other_user.status_code == 403
+
+        # Mismatched approved_total rejected
+        bad_total = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok),
+            json={"confirmation_id": conf_id, "approved_total": "1500.00"},
+        )
+        assert bad_total.status_code == 409
+        assert bad_total.json()["error"]["code"] == "TOTAL_MISMATCH"
+
+        # (5) Expired confirmation cannot receive approval
+        orig_exp = conf_row.expires_at
+        conf_row.expires_at = utc_now() - timedelta(seconds=10)
+        user_clean_db.commit()
+        exp_resp = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok),
+            json={"confirmation_id": conf_id, "approved_total": "2500.00"},
+        )
+        assert exp_resp.status_code == 409
+        assert exp_resp.json()["error"]["code"] == "CONFIRMATION_EXPIRED"
+        conf_row.expires_at = orig_exp
+        user_clean_db.commit()
+
+        # (6) Cart mutation invalidates preview and approval
+        item_id = client.get("/api/cart", headers=_auth_header(tok)).json()["items"][0]["item_id"]
+        client.patch(f"/api/cart/items/{item_id}", headers=_auth_header(tok), json={"quantity": 6})
+        mutated_approve = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok),
+            json={"confirmation_id": conf_id},
+        )
+        assert mutated_approve.status_code == 409
+        assert mutated_approve.json()["error"]["code"] == "CONFIRMATION_INVALIDATED"
+
+        # Fresh preview (6 x 500 = 3000) -> explicit approval -> profile change invalidates both
+        p_prof = client.post("/api/orders/preview", headers=_auth_header(tok)).json()
+        c_prof = p_prof["confirmation_id"]
+        a_prof = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok),
+            json={"confirmation_id": c_prof, "approved_total": "3000.00"},
+        )
+        assert a_prof.status_code == 200, a_prof.text
+        hv_prof = a_prof.json()["high_value_confirmation_id"]
+        # (7) Profile change invalidates approval
+        client.put("/api/profile", headers=_auth_header(tok), json={"city": "Mumbai"})
+        after_prof = client.post(
             "/api/orders",
             headers=_auth_header(tok),
-            json={
-                "confirmation_id": p_above["confirmation_id"],
-                "high_value_confirmation_id": "wrong-token",
-            },
+            json={"confirmation_id": c_prof, "high_value_confirmation_id": hv_prof},
         )
-        assert bad_hv.status_code == 409
+        assert after_prof.status_code == 409
+        assert after_prof.json()["error"]["code"] == "CONFIRMATION_INVALIDATED"
+        # Restore Bengaluru for clean placement test
+        client.put("/api/profile", headers=_auth_header(tok), json={"city": "Bengaluru"})
 
-        # Valid pair succeeds
-        ok = client.post(
+        # (8 & 9) Valid explicit approval allows placement; duplicate approval & replay rejected
+        p_final = client.post("/api/orders/preview", headers=_auth_header(tok)).json()
+        c_final = p_final["confirmation_id"]
+        assert "high_value_confirmation_id" not in p_final
+        approved = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok),
+            json={"confirmation_id": c_final, "approved_total": "3000.00"},
+        )
+        assert approved.status_code == 200, approved.text
+        hv_final = approved.json()["high_value_confirmation_id"]
+        assert hv_final and hv_final != c_final
+
+        # Duplicate mint attempt blocked
+        dup_approve = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth_header(tok),
+            json={"confirmation_id": c_final, "approved_total": "3000.00"},
+        )
+        assert dup_approve.status_code == 409
+        assert dup_approve.json()["error"]["code"] == "HIGH_VALUE_ALREADY_APPROVED"
+
+        # Wrong hv token rejected WITHOUT consuming either token
+        wrong_hv = client.post(
             "/api/orders",
             headers=_auth_header(tok),
-            json={
-                "confirmation_id": p_above["confirmation_id"],
-                "high_value_confirmation_id": hv_token,
-            },
+            json={"confirmation_id": c_final, "high_value_confirmation_id": "wrong-token"},
         )
-        assert ok.status_code == 201, ok.text
+        assert wrong_hv.status_code == 409
+        assert wrong_hv.json()["error"]["code"] == "HIGH_VALUE_CONFIRMATION_REQUIRED"
 
-        # Replay fails
+        # (10) Concurrent placement of approved high-value order creates exactly 1 order
+        SessionMaker = sessionmaker(
+            bind=seeded_engine, autoflush=False, autocommit=False, expire_on_commit=False
+        )
+        settings = get_settings()
+
+        def _race() -> str:
+            with SessionMaker() as session:
+                try:
+                    place_order(
+                        session,
+                        user_id,
+                        settings,
+                        confirmation_id=c_final,
+                        high_value_confirmation_id=hv_final,
+                    )
+                    return "SUCCESS"
+                except Exception as exc:
+                    return getattr(exc, "code", type(exc).__name__)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: _race(), range(2)))
+        assert outcomes.count("SUCCESS") == 1, f"Unexpected outcomes: {outcomes}"
+
+        # Verify both tokens consumed atomically
+        final_row = user_clean_db.scalar(
+            select(Confirmation).where(Confirmation.confirmation_id == c_final)
+        )
+        assert final_row is not None
+        assert final_row.consumed_at is not None
+        assert final_row.high_value_confirmed_at is not None
+
+        # (9) Replay rejected
         replay = client.post(
             "/api/orders",
             headers=_auth_header(tok),
-            json={
-                "confirmation_id": p_above["confirmation_id"],
-                "high_value_confirmation_id": hv_token,
-            },
+            json={"confirmation_id": c_final, "high_value_confirmation_id": hv_final},
         )
         assert replay.status_code == 409
         assert replay.json()["error"]["code"] == "CONFIRMATION_USED"

@@ -25,6 +25,7 @@ from app.commerce.guardrails import check_dish_eligibility, is_restaurant_open
 from app.commerce.schemas import (
     CancelOrderResult,
     CartItemView,
+    ConfirmHighValueResponse,
     OrderItemView,
     OrderListResult,
     OrderPreviewView,
@@ -231,9 +232,9 @@ def preview_order(
             cart_snapshot_hash=snapshot_hash,
             total_snapshot=total,
             requires_high_value_confirm=requires_hv,
-            high_value_confirmation_id=(
-                generate_confirmation_token() if requires_hv else None
-            ),
+            # SECURITY: Never mint or return a high-value approval token during preview.
+            # It is only issued after explicit user approval via POST /api/orders/confirm-high-value.
+            high_value_confirmation_id=None,
             expires_at=expires_at,
         )
         session.add(confirmation)
@@ -256,8 +257,8 @@ def preview_order(
         )
     if requires_hv:
         warnings.append(
-            f"Order total ₹{total} exceeds ₹{threshold}. An additional explicit confirmation "
-            "using high_value_confirmation_id is required to place this order."
+            f"Order total ₹{total} exceeds ₹{threshold}. Explicit additional user approval "
+            "via POST /api/orders/confirm-high-value is required before calling place_order."
         )
 
     eta_note = format_eta_note(eta_est.is_approximate) or ""
@@ -282,8 +283,163 @@ def preview_order(
         delivery_city=eta_est.delivery_city,
         requires_high_value_confirmation=requires_hv,
         high_value_threshold=threshold,
-        high_value_confirmation_id=confirmation.high_value_confirmation_id,
         warnings=warnings,
+    )
+
+
+def confirm_high_value_order(
+    session: Session,
+    user_id: uuid.UUID,
+    settings: Settings,
+    *,
+    confirmation_id: str,
+    approved_total: Decimal | None = None,
+) -> ConfirmHighValueResponse:
+    """Issue a high-value approval token ONLY after explicit user approval verification.
+
+    Verifies ownership, expiry, unused/uninvalidated state, unchanged cart version and
+    SHA-256 snapshot hash, live pricing, eligibility, and that total still exceeds the
+    configured high-value threshold.
+    """
+    token = confirmation_id.strip()
+    if not token:
+        raise CommerceError(
+            "CONFIRMATION_REQUIRED",
+            "A valid confirmation_id from preview_order is required.",
+            status_code=400,
+        )
+
+    try:
+        conf_stmt = select(Confirmation).where(Confirmation.confirmation_id == token)
+        if _is_postgres(session):
+            conf_stmt = conf_stmt.with_for_update()
+        confirmation = session.scalar(conf_stmt)
+
+        if confirmation is None:
+            raise CommerceError(
+                "CONFIRMATION_INVALID",
+                "Confirmation ID was not found or is invalid.",
+                status_code=404,
+            )
+        if confirmation.user_id != user_id:
+            raise CommerceError(
+                "CONFIRMATION_INVALID",
+                "Confirmation ID does not belong to the authenticated user.",
+                status_code=403,
+            )
+        if confirmation.consumed_at is not None:
+            raise CommerceError(
+                "CONFIRMATION_USED",
+                "This confirmation ID has already been consumed.",
+                status_code=409,
+            )
+        if confirmation.invalidated_at is not None:
+            raise CommerceError(
+                "CONFIRMATION_INVALIDATED",
+                "This confirmation ID was invalidated because your cart or profile changed. Please preview again.",
+                status_code=409,
+            )
+
+        now = utc_now()
+        if ensure_utc(confirmation.expires_at) <= now:
+            raise CommerceError(
+                "CONFIRMATION_EXPIRED",
+                "This confirmation ID has expired. Please call preview_order again.",
+                status_code=409,
+            )
+        if not confirmation.requires_high_value_confirm:
+            raise CommerceError(
+                "HIGH_VALUE_CONFIRMATION_NOT_REQUIRED",
+                "This order does not exceed the high-value threshold and does not require additional approval.",
+                status_code=400,
+            )
+        if confirmation.high_value_confirmation_id is not None:
+            raise CommerceError(
+                "HIGH_VALUE_ALREADY_APPROVED",
+                "High-value approval has already been issued for this confirmation. Place the order or preview again.",
+                status_code=409,
+            )
+
+        cart_stmt = select(Cart).where(Cart.id == confirmation.cart_id)
+        if _is_postgres(session):
+            cart_stmt = cart_stmt.with_for_update()
+        cart = session.scalar(cart_stmt)
+        if cart is None or cart.user_id != user_id or cart.status != "ACTIVE":
+            raise CommerceError(
+                "CART_CHANGED",
+                "The cart associated with this confirmation is no longer active.",
+                status_code=409,
+            )
+        session.refresh(cart, attribute_names=["items", "restaurant"])
+        for item in cart.items:
+            session.refresh(item, attribute_names=["dish"])
+
+        if cart.version != confirmation.cart_version:
+            raise CommerceError(
+                "CART_CHANGED",
+                "Your cart was modified after preview. Please preview again.",
+                status_code=409,
+            )
+
+        profile = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+        if profile is None:
+            raise CommerceError("NOT_FOUND", "User profile not found", status_code=404)
+
+        (
+            _restaurant,
+            _item_views,
+            _subtotal,
+            _delivery_fee,
+            total,
+            _eta_est,
+            snapshot_hash,
+        ) = _validate_cart_for_checkout(cart, profile, settings)
+
+        threshold = money(settings.high_value_threshold_inr)
+        if money(total) <= threshold:
+            raise CommerceError(
+                "HIGH_VALUE_CONFIRMATION_NOT_REQUIRED",
+                f"Current order total ₹{total} does not exceed ₹{threshold}.",
+                status_code=400,
+            )
+
+        if (
+            money(total) != money(confirmation.total_snapshot)
+            or not secrets.compare_digest(snapshot_hash, confirmation.cart_snapshot_hash)
+        ):
+            raise CommerceError(
+                "CART_CHANGED",
+                "Order contents, pricing, or delivery details changed after preview. Please preview again.",
+                status_code=409,
+            )
+
+        if approved_total is not None and money(approved_total) != money(total):
+            raise CommerceError(
+                "TOTAL_MISMATCH",
+                f"Approved total ₹{money(approved_total)} does not match the current order total ₹{money(total)}.",
+                status_code=409,
+                details={"approved_total": str(money(approved_total)), "current_total": str(money(total))},
+            )
+
+        hv_token = generate_confirmation_token()
+        confirmation.high_value_confirmation_id = hv_token
+        session.commit()
+    except CommerceError:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        raise
+
+    return ConfirmHighValueResponse(
+        confirmation_id=confirmation.confirmation_id,
+        high_value_confirmation_id=hv_token,
+        approved_total=money(total),
+        expires_at=confirmation.expires_at,
+        message=(
+            f"Explicit high-value approval granted for ₹{money(total)}. "
+            "Pass both confirmation_id and high_value_confirmation_id to place_order before expiry."
+        ),
     )
 
 

@@ -69,6 +69,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 - `PATCH /api/cart/items/{item_id}` (`{"quantity": 2}`)
 - `DELETE /api/cart/items/{item_id}`
 - `POST /api/orders/preview` (optional `{"max_budget": 500}`)
+- `POST /api/orders/confirm-high-value` (`{"confirmation_id": "...", "approved_total": "2500.00"}` — explicit user approval for orders `> ₹2,000`)
 - `POST /api/orders` (`{"confirmation_id": "...", "high_value_confirmation_id": "..."}`)
 - `GET /api/orders`
 - `GET /api/orders/{order_id}`
@@ -97,10 +98,13 @@ npx @modelcontextprotocol/inspector
 
 ## 6. High-Value Confirmation Flow (`> ₹2,000`)
 
-When `total > ₹2,000.00`:
-- `preview_order` returns `requires_high_value_confirmation: true`, `confirmation_id`, and a distinct `high_value_confirmation_id`.
-- Calling `place_order` with only `confirmation_id` returns `HIGH_VALUE_CONFIRMATION_REQUIRED` **without consuming** the confirmation.
-- Calling `place_order` with **both** `confirmation_id` and `high_value_confirmation_id` atomically consumes both and creates the order.
+The MCP server keeps **exactly 8 tools** (no 9th approval tool). For orders exceeding `₹2,000.00`:
+1. `preview_order` returns `requires_high_value_confirmation: true` and `confirmation_id`, and does **NOT** issue or return `high_value_confirmation_id`.
+2. Calling `place_order` with only `confirmation_id` returns `HIGH_VALUE_CONFIRMATION_REQUIRED` **without consuming** the confirmation.
+3. Only after an explicit user approval interaction showing the exact total, the frontend calls authenticated `POST /api/orders/confirm-high-value` with `{"confirmation_id": "...", "approved_total": "..."}` (verifies ownership, expiry, unused/uninvalidated state, unchanged cart version/snapshot hash, live price/total `> ₹2,000`, and optional `approved_total`).
+4. The server issues a distinct 192-bit `high_value_confirmation_id` bound to the same confirmation row.
+5. Calling `place_order` with **both** `confirmation_id` and `high_value_confirmation_id` atomically consumes both and creates the order.
+Orders at or below `₹2,000.00` (including **exactly `₹2,000.00`**) use the normal single-confirmation flow.
 
 ## 7. Run Automated Tests
 

@@ -148,8 +148,25 @@ class OrderPreviewView(BaseModel):
     delivery_city: str
     requires_high_value_confirmation: bool
     high_value_threshold: Decimal
-    high_value_confirmation_id: str | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+class ConfirmHighValueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_id: str = Field(..., min_length=1, max_length=64)
+    approved_total: Decimal | None = Field(
+        default=None, gt=0, max_digits=10, decimal_places=2
+    )
+
+
+class ConfirmHighValueResponse(BaseModel):
+    confirmation_id: str
+    high_value_confirmation_id: str
+    approved_total: Decimal
+    currency: str = "INR"
+    expires_at: datetime
+    message: str
 
 
 class PlaceOrderRequest(BaseModel):
@@ -224,6 +241,8 @@ __all__ = [
     "CancelOrderResult",
     "CartItemView",
     "CartView",
+    "ConfirmHighValueRequest",
+    "ConfirmHighValueResponse",
     "DietType",
     "DishSummary",
     "MenuResult",
