@@ -73,6 +73,13 @@ class Settings(BaseSettings):
         default=False, alias="MCP_ENABLE_DNS_REBINDING_PROTECTION"
     )
 
+    # Genie AI agent configuration (Phase 3 — Gemini API key is server-side only)
+    gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
+    gemini_model: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL")
+    agent_max_tool_steps: int = Field(default=6, alias="AGENT_MAX_TOOL_STEPS", ge=1, le=12)
+    agent_history_limit: int = Field(default=20, alias="AGENT_HISTORY_LIMIT", ge=2, le=50)
+    agent_timeout_seconds: float = Field(default=45.0, alias="AGENT_TIMEOUT_SECONDS", gt=0)
+
     @field_validator("database_url")
     @classmethod
     def _normalize_db_url(cls, value: str) -> str:

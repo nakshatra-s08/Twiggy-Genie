@@ -26,8 +26,10 @@ def create_db_engine(database_url: str) -> Engine:
     if database_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
     else:
+        connect_args["connect_timeout"] = 15
         engine_kwargs["pool_size"] = 5
         engine_kwargs["max_overflow"] = 10
+        engine_kwargs["pool_recycle"] = 240
 
     engine = create_engine(database_url, connect_args=connect_args, **engine_kwargs)
 

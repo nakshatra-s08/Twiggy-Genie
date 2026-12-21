@@ -115,8 +115,26 @@ TEST_DATABASE_URL="postgresql+psycopg://..." pytest -v
 
 Never point `TEST_DATABASE_URL` at your main seeded database.
 
-## 8. Known Limitations
+## 8. Genie Agent & SSE API (Phase 3)
+
+Set in `backend/.env` (server-side only — never expose to the frontend):
+```env
+GEMINI_API_KEY=<your Gemini API key>
+GEMINI_MODEL=gemini-2.5-flash
+AGENT_MAX_TOOL_STEPS=6
+AGENT_HISTORY_LIMIT=20
+AGENT_TIMEOUT_SECONDS=45
+```
+
+Endpoints (all require Bearer JWT):
+- `POST /api/agent/conversations`
+- `GET /api/agent/conversations`
+- `GET /api/agent/conversations/{id}`
+- `DELETE /api/agent/conversations/{id}`
+- `POST /api/agent/conversations/{id}/messages/stream` (`text/event-stream`)
+
+## 9. Known Limitations
+- Live Gemini generation requires configuring `GEMINI_API_KEY` in `backend/.env`; without it, Genie returns a clean `AGENT_NOT_CONFIGURED` SSE error (automated tests use a deterministic mocked LLM provider).
 - `order_lifecycle` simulation is advanced via explicit service calls or `POST /api/orders/{order_id}/advance` (no background timer daemon yet).
 - Single-restaurant active cart only (`DIFFERENT_RESTAURANT` returned unless `replace_cart=true`).
-- No Genie conversational agent or Gemini integration yet (Phase 3).
-- No frontend UI yet (Phase 3).
+- Interactive MCP Inspector browser UI check is left for manual verification.

@@ -94,12 +94,15 @@ def clean_db(migrated_engine) -> Generator[Session, None, None]:
         if migrated_engine.dialect.name == "postgresql":
             session.execute(
                 text(
-                    "TRUNCATE TABLE order_items, orders, confirmations, cart_items, carts, "
+                    "TRUNCATE TABLE conversation_messages, conversations, "
+                    "order_items, orders, confirmations, cart_items, carts, "
                     "dishes, restaurants, user_profiles, users CASCADE"
                 )
             )
         else:
             for table in (
+                "conversation_messages",
+                "conversations",
                 "order_items",
                 "orders",
                 "confirmations",
@@ -150,12 +153,15 @@ def user_clean_db(seeded_engine) -> Generator[Session, None, None]:
         if seeded_engine.dialect.name == "postgresql":
             session.execute(
                 text(
-                    "TRUNCATE TABLE order_items, orders, confirmations, cart_items, carts, "
+                    "TRUNCATE TABLE conversation_messages, conversations, "
+                    "order_items, orders, confirmations, cart_items, carts, "
                     "user_profiles, users CASCADE"
                 )
             )
         else:
             for table in (
+                "conversation_messages",
+                "conversations",
                 "order_items",
                 "orders",
                 "confirmations",

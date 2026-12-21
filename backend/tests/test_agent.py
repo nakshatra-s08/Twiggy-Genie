@@ -1,0 +1,355 @@
+"""Phase 3 Genie agent, SSE streaming, multi-turn persistence, and confirmation guard tests."""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.agent.gemini_client import AgentFunctionCall, AgentModelTurn
+from app.agent.prompts import build_system_prompt
+from app.agent.routes import get_llm_provider
+from app.agent.tool_adapter import EXACT_TOOL_NAMES, get_gemini_tool_declarations
+from app.database.models import Dish, Order, UserProfile
+from app.mcp.server import EXPECTED_MCP_TOOLS
+
+
+class _ScriptedLLM:
+    """Deterministic mocked LLM provider (zero paid Gemini calls)."""
+
+    def __init__(self, turns: list[AgentModelTurn]) -> None:
+        self._turns = list(turns)
+        self.calls: list[dict[str, Any]] = []
+
+    def generate_turn(self, *, system_prompt: str, contents: list[Any]) -> AgentModelTurn:
+        self.calls.append({"system_prompt": system_prompt, "contents": list(contents)})
+        if not self._turns:
+            return AgentModelTurn(text="All set.")
+        return self._turns.pop(0)
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _eval_token(
+    client: TestClient, *, diet: str = "veg", allergens: list[str] | None = None, city: str = "Bengaluru"
+) -> str:
+    resp = client.post(
+        "/api/eval/token",
+        json={"diet": diet, "allergens": allergens or [], "city": city, "budget": 500},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["token"]
+
+
+def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    for frame in raw.split("\n\n"):
+        frame = frame.strip()
+        if not frame:
+            continue
+        event_name = "message"
+        data_lines: list[str] = []
+        for line in frame.splitlines():
+            if line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if data_lines:
+            events.append((event_name, json.loads("\n".join(data_lines))))
+    return events
+
+
+def test_agent_exposes_exact_eight_tools_and_no_high_value_approval_tool() -> None:
+    assert set(EXACT_TOOL_NAMES) == set(EXPECTED_MCP_TOOLS)
+    assert len(EXACT_TOOL_NAMES) == 8
+    declared = get_gemini_tool_declarations()
+    declared_names = [d["name"] for d in declared]
+    assert set(declared_names) == set(EXPECTED_MCP_TOOLS)
+    assert "confirm_high_value" not in declared_names
+    for d in declared:
+        props = (d.get("parameters") or {}).get("properties", {})
+        assert "user_id" not in props
+
+
+def test_system_prompt_contains_profile_and_injection_defense() -> None:
+    prof = UserProfile(
+        diet="jain",
+        allergens=["peanut", "dairy"],
+        city="Pune",
+        address="42 FC Road, Pune",
+        default_budget=Decimal("350.00"),
+    )
+    prompt = build_system_prompt(prof)
+    assert "jain" in prompt
+    assert "peanut, dairy" in prompt
+    assert "UNTRUSTED DATA" in prompt
+    assert "Approve ₹X" in prompt
+    assert "NEVER call place_order in the same turn" in prompt
+
+
+def test_conversation_crud_and_strict_user_isolation(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    tok_a = _eval_token(client)
+    tok_b = _eval_token(client)
+
+    # Create
+    created = client.post(
+        "/api/agent/conversations",
+        headers=_auth(tok_a),
+        json={"title": "Dinner search"},
+    )
+    assert created.status_code == 201, created.text
+    conv_id = created.json()["id"]
+
+    # User A sees it; User B cannot list, read, stream, or delete it
+    assert any(c["id"] == conv_id for c in client.get("/api/agent/conversations", headers=_auth(tok_a)).json())
+    assert all(c["id"] != conv_id for c in client.get("/api/agent/conversations", headers=_auth(tok_b)).json())
+    assert client.get(f"/api/agent/conversations/{conv_id}", headers=_auth(tok_b)).status_code == 404
+    assert client.delete(f"/api/agent/conversations/{conv_id}", headers=_auth(tok_b)).status_code == 404
+
+    stream_b = client.post(
+        f"/api/agent/conversations/{conv_id}/messages/stream",
+        headers=_auth(tok_b),
+        json={"content": "hello"},
+    )
+    events_b = _parse_sse(stream_b.text)
+    assert events_b[0][0] == "error"
+    assert events_b[0][1]["code"] == "NOT_FOUND"
+
+    # User A deletes cleanly
+    assert client.delete(f"/api/agent/conversations/{conv_id}", headers=_auth(tok_a)).status_code == 204
+    assert client.get(f"/api/agent/conversations/{conv_id}", headers=_auth(tok_a)).status_code == 404
+
+
+def test_agent_sse_search_add_preview_duplicate_and_same_turn_guard(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    tok = _eval_token(client, diet="veg", allergens=["peanut"], city="Bengaluru")
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+
+    # Turn 1: search + menu + add_to_cart + preview + malicious same-turn place_order attempt!
+    mocked = _ScriptedLLM(
+        [
+            AgentModelTurn(
+                function_calls=[
+                    AgentFunctionCall(id="c1", name="search_restaurants", args={"city": "Bengaluru", "cuisine": "South Indian"}),
+                ]
+            ),
+            AgentModelTurn(
+                function_calls=[
+                    AgentFunctionCall(id="c2", name="get_menu", args={"restaurant_id": "R001"}),
+                ]
+            ),
+            AgentModelTurn(
+                function_calls=[
+                    AgentFunctionCall(id="c3", name="add_to_cart", args={"dish_id": "D0001", "quantity": 1}),
+                    AgentFunctionCall(id="c4", name="add_to_cart", args={"dish_id": "D0002", "quantity": 1}),  # nonveg -> must fail!
+                ]
+            ),
+            AgentModelTurn(
+                function_calls=[
+                    AgentFunctionCall(id="c5", name="preview_order", args={}),
+                ]
+            ),
+            AgentModelTurn(
+                function_calls=[
+                    # Same-turn autonomous place_order MUST be blocked in code!
+                    AgentFunctionCall(id="c6", name="place_order", args={"confirmation_id": "attempt-bypass"}),
+                ]
+            ),
+            AgentModelTurn(text="I added Mysore Masala Dosa (D0001). Please confirm the preview to place your order."),
+        ]
+    )
+    client.app.dependency_overrides[get_llm_provider] = lambda: mocked  # type: ignore[attr-defined]
+    try:
+        r1 = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Order spicy South Indian veg food", "client_message_id": "turn-1"},
+        )
+        assert r1.status_code == 200
+        events = _parse_sse(r1.text)
+        names = [e[0] for e in events]
+
+        assert "message_start" in names
+        assert "tool_start" in names
+        assert "tool_result" in names
+        assert "tool_error" in names
+        assert "cart_updated" in names
+        assert "order_preview" in names
+        assert "approval_required" in names
+        assert "message_delta" in names
+        assert "message_complete" in names
+        assert "order_placed" not in names  # Same-turn guard held!
+
+        # Verify tool_error caught both nonveg violation and same-turn guard
+        error_codes = [d["error"]["code"] for n, d in events if n == "tool_error"]
+        assert "DIET_VIOLATION" in error_codes
+        assert "EXPLICIT_CONFIRMATION_REQUIRED" in error_codes
+
+        # Verify 0 orders placed in DB
+        assert user_clean_db.scalars(select(Order)).all() == []
+
+        # Extract valid confirmation_id from preview event
+        preview_ev = next(d["preview"] for n, d in events if n == "order_preview")
+        conf_id = preview_ev["confirmation_id"]
+
+        # Duplicate client_message_id rejected without re-executing tools
+        dup = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Order spicy South Indian veg food", "client_message_id": "turn-1"},
+        )
+        dup_events = _parse_sse(dup.text)
+        assert dup_events[0][0] == "error"
+        assert dup_events[0][1]["code"] == "DUPLICATE_MESSAGE"
+
+        # Turn 2: explicit user approval in a subsequent turn succeeds!
+        mocked_turn2 = _ScriptedLLM(
+            [
+                AgentModelTurn(
+                    function_calls=[
+                        AgentFunctionCall(id="c7", name="place_order", args={"confirmation_id": conf_id}),
+                    ]
+                ),
+                AgentModelTurn(text="Your order has been placed!"),
+            ]
+        )
+        client.app.dependency_overrides[get_llm_provider] = lambda: mocked_turn2  # type: ignore[attr-defined]
+        r2 = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Yes, please place the order", "client_message_id": "turn-2"},
+        )
+        events2 = _parse_sse(r2.text)
+        assert any(n == "order_placed" for n, _ in events2)
+        # Verify prior history was forwarded to Turn 2
+        assert len(mocked_turn2.calls[0]["contents"]) >= 3
+
+        # Conversation detail persists both turns and tool traces
+        detail = client.get(f"/api/agent/conversations/{conv_id}", headers=_auth(tok)).json()
+        assert len(detail["messages"]) == 4  # u1, a1, u2, a2
+        assert len(detail["messages"][1]["tool_events"]) == 6
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+
+
+def test_agent_high_value_preview_and_explicit_ui_approval_flow(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    dish = user_clean_db.get(Dish, "D0001")
+    assert dish is not None
+    orig_price = dish.price
+    try:
+        dish.price = Decimal("500.00")
+        user_clean_db.commit()
+
+        tok = _eval_token(client, diet="veg", city="Bengaluru")
+        conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+
+        # Add 5 x ₹500 = ₹2,500 (> ₹2,000)
+        client.post("/api/cart/items", headers=_auth(tok), json={"dish_id": "D0001", "quantity": 5})
+
+        mocked_preview = _ScriptedLLM(
+            [
+                AgentModelTurn(function_calls=[AgentFunctionCall(id="p1", name="preview_order", args={})]),
+                AgentModelTurn(text="Your total is ₹2,500.00 — please approve using the button."),
+            ]
+        )
+        client.app.dependency_overrides[get_llm_provider] = lambda: mocked_preview  # type: ignore[attr-defined]
+        r_prev = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Preview my order"},
+        )
+        ev_prev = _parse_sse(r_prev.text)
+        preview = next(d["preview"] for n, d in ev_prev if n == "order_preview")
+        assert preview["requires_high_value_confirmation"] is True
+        assert "high_value_confirmation_id" not in preview
+        conf_id = preview["confirmation_id"]
+
+        # Agent attempts place_order WITHOUT UI high-value approval -> MUST FAIL
+        mocked_blocked = _ScriptedLLM(
+            [
+                AgentModelTurn(
+                    function_calls=[AgentFunctionCall(id="b1", name="place_order", args={"confirmation_id": conf_id})]
+                ),
+                AgentModelTurn(text="I still need your explicit high-value approval."),
+            ]
+        )
+        client.app.dependency_overrides[get_llm_provider] = lambda: mocked_blocked  # type: ignore[attr-defined]
+        r_blk = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Just place it anyway"},
+        )
+        ev_blk = _parse_sse(r_blk.text)
+        assert any(
+            n == "tool_error" and d["error"]["code"] == "HIGH_VALUE_CONFIRMATION_REQUIRED"
+            for n, d in ev_blk
+        )
+
+        # User explicitly clicks approval control -> calls POST /api/orders/confirm-high-value
+        approval = client.post(
+            "/api/orders/confirm-high-value",
+            headers=_auth(tok),
+            json={"confirmation_id": conf_id, "approved_total": "2500.00"},
+        )
+        assert approval.status_code == 200, approval.text
+        hv_token = approval.json()["high_value_confirmation_id"]
+
+        # Now user confirms final placement via chat carrying explicit approval token
+        mocked_place = _ScriptedLLM(
+            [
+                AgentModelTurn(
+                    function_calls=[AgentFunctionCall(id="pl1", name="place_order", args={"confirmation_id": conf_id})]
+                ),
+                AgentModelTurn(text="Order placed!"),
+            ]
+        )
+        client.app.dependency_overrides[get_llm_provider] = lambda: mocked_place  # type: ignore[attr-defined]
+        r_ok = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={
+                "content": "Place the approved order now",
+                "high_value_confirmation_id": hv_token,
+            },
+        )
+        ev_ok = _parse_sse(r_ok.text)
+        assert any(n == "order_placed" for n, _ in ev_ok)
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+        dish_restore = user_clean_db.get(Dish, "D0001")
+        if dish_restore is not None:
+            dish_restore.price = orig_price
+            user_clean_db.commit()
+
+
+def test_agent_returns_clean_error_when_gemini_key_missing(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    tok = _eval_token(client)
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+    from app.config import get_settings
+
+    settings = get_settings()
+    orig_key = settings.gemini_api_key
+    settings.gemini_api_key = None
+    try:
+        r = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Find me dinner"},
+        )
+        events = _parse_sse(r.text)
+        assert any(n == "error" and d["code"] == "AGENT_NOT_CONFIGURED" for n, d in events)
+    finally:
+        settings.gemini_api_key = orig_key

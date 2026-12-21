@@ -1,0 +1,974 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  AlertCircle,
+  LogOut,
+  Menu,
+  MessageSquarePlus,
+  Moon,
+  SendHorizontal,
+  Settings2,
+  ShoppingBag,
+  Sparkles,
+  Square,
+  Sun,
+  Trash2,
+  X,
+} from "lucide-react";
+import { AuthScreen } from "./components/AuthScreen";
+import { CartPanel } from "./components/CartPanel";
+import { ProfileModal } from "./components/ProfileModal";
+import { ToolTimeline } from "./components/ToolTimeline";
+import { api, ApiError, streamAgentMessage } from "./services/api";
+import type {
+  AuthResponse,
+  CartView,
+  ChatMessage,
+  ConfirmHighValueResponse,
+  ConversationSummary,
+  OrderPreviewView,
+  OrderView,
+  ToolEvent,
+  User,
+  UserProfile,
+} from "./types";
+
+const TOKEN_KEY = "twiggy_genie_token";
+const THEME_KEY = "twiggy_genie_theme";
+
+const STARTER_PROMPTS = [
+  "Find spicy vegetarian food under ₹300 that arrives in 30 minutes",
+  "Show me Jain-friendly restaurants near me",
+  "Check my cart and prepare a checkout preview",
+  "Recommend highly rated desserts under ₹200",
+];
+
+function makeClientMsgId(): string {
+  return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export default function App() {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [bootstrapping, setBootstrapping] = useState<boolean>(!!token);
+
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [streaming, setStreaming] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
+  const [streamingTools, setStreamingTools] = useState<ToolEvent[]>([]);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const [cart, setCart] = useState<CartView | null>(null);
+  const [preview, setPreview] = useState<OrderPreviewView | null>(null);
+  const [highValueApproval, setHighValueApproval] =
+    useState<ConfirmHighValueResponse | null>(null);
+  const [orders, setOrders] = useState<OrderView[]>([]);
+  const [rightTab, setRightTab] = useState<"cart" | "orders">("cart");
+  const [cartBusy, setCartBusy] = useState(false);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [cartError, setCartError] = useState<string | null>(null);
+
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
+  // Apply theme token class to <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "dark") root.classList.add("dark");
+    else root.classList.remove("dark");
+    localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
+
+  // Keep chat scrolled to latest content
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streamingText, streamingTools]);
+
+  const refreshCommerce = useCallback(async (authToken: string) => {
+    try {
+      const [cartData, ordersData] = await Promise.all([
+        api.getCart(authToken),
+        api.listOrders(authToken),
+      ]);
+      setCart(cartData);
+      setOrders(ordersData.orders);
+    } catch {
+      // handled per-action
+    }
+  }, []);
+
+  const refreshConversations = useCallback(async (authToken: string) => {
+    const list = await api.listConversations(authToken);
+    setConversations(list);
+    return list;
+  }, []);
+
+  const loadConversation = useCallback(async (authToken: string, id: string) => {
+    setChatError(null);
+    const detail = await api.getConversation(authToken, id);
+    setActiveConvId(detail.id);
+    setMessages(detail.messages);
+    setMobileSidebarOpen(false);
+  }, []);
+
+  // Bootstrap authenticated session
+  useEffect(() => {
+    if (!token) {
+      setBootstrapping(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await api.me(token);
+        if (cancelled) return;
+        setUser(me.user);
+        setProfile(me.profile);
+        const [list] = await Promise.all([
+          refreshConversations(token),
+          refreshCommerce(token),
+        ]);
+        if (cancelled) return;
+        if (list.length > 0) {
+          await loadConversation(token, list[0].id);
+        }
+      } catch {
+        if (cancelled) return;
+        localStorage.removeItem(TOKEN_KEY);
+        setToken(null);
+        setUser(null);
+        setProfile(null);
+      } finally {
+        if (!cancelled) setBootstrapping(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, refreshCommerce, refreshConversations, loadConversation]);
+
+  const handleAuthenticated = async (auth: AuthResponse) => {
+    localStorage.setItem(TOKEN_KEY, auth.access_token);
+    setToken(auth.access_token);
+    setUser(auth.user);
+    setProfile(auth.profile);
+  };
+
+  const handleLogout = () => {
+    abortRef.current?.abort();
+    localStorage.removeItem(TOKEN_KEY);
+    setToken(null);
+    setUser(null);
+    setProfile(null);
+    setConversations([]);
+    setActiveConvId(null);
+    setMessages([]);
+    setCart(null);
+    setPreview(null);
+    setHighValueApproval(null);
+    setOrders([]);
+  };
+
+  const handleNewConversation = async () => {
+    if (!token) return;
+    setChatError(null);
+    try {
+      const created = await api.createConversation(token);
+      setActiveConvId(created.id);
+      setMessages([]);
+      await refreshConversations(token);
+      setMobileSidebarOpen(false);
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Could not create conversation.");
+    }
+  };
+
+  const handleDeleteConversation = async (id: string) => {
+    if (!token) return;
+    try {
+      await api.deleteConversation(token, id);
+      const updated = await refreshConversations(token);
+      if (activeConvId === id) {
+        if (updated.length > 0) {
+          await loadConversation(token, updated[0].id);
+        } else {
+          setActiveConvId(null);
+          setMessages([]);
+        }
+      }
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Could not delete conversation.");
+    }
+  };
+
+  const clearPreviewState = () => {
+    setPreview(null);
+    setHighValueApproval(null);
+  };
+
+  const sendMessage = async (textOverride?: string) => {
+    if (!token || streaming) return;
+    const text = (textOverride ?? input).trim();
+    if (!text) return;
+
+    setChatError(null);
+    setInput("");
+
+    let convId = activeConvId;
+    try {
+      if (!convId) {
+        const created = await api.createConversation(token, text.slice(0, 72));
+        convId = created.id;
+        setActiveConvId(created.id);
+      }
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Failed to start conversation.");
+      return;
+    }
+
+    const optimisticUser: ChatMessage = {
+      id: makeClientMsgId(),
+      conversation_id: convId,
+      role: "user",
+      content: text,
+      tool_events: [],
+      created_at: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticUser]);
+    setStreaming(true);
+    setStreamingText("");
+    setStreamingTools([]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await streamAgentMessage(
+        token,
+        convId,
+        text,
+        optimisticUser.id,
+        {
+          onMessageDelta: ({ delta }) => {
+            setStreamingText((prev) => prev + delta);
+          },
+          onToolStart: (ev) => {
+            setStreamingTools((prev) => [...prev, { ...ev, status: "running" }]);
+          },
+          onToolResult: (ev) => {
+            setStreamingTools((prev) =>
+              prev.map((item) => (item.call_id === ev.call_id ? ev : item))
+            );
+          },
+          onToolError: (ev) => {
+            setStreamingTools((prev) =>
+              prev.map((item) => (item.call_id === ev.call_id ? ev : item))
+            );
+          },
+          onCartUpdated: ({ cart: updatedCart }) => {
+            setCart(updatedCart);
+            clearPreviewState();
+          },
+          onOrderPreview: ({ preview: nextPreview }) => {
+            setPreview(nextPreview);
+            setHighValueApproval(null);
+            setRightTab("cart");
+          },
+          onOrderPlaced: ({ order }) => {
+            setOrders((prev) => [order, ...prev.filter((o) => o.order_id !== order.order_id)]);
+            clearPreviewState();
+            setRightTab("orders");
+            void refreshCommerce(token);
+          },
+          onOrderStatus: ({ order }) => {
+            if (order) {
+              setOrders((prev) =>
+                prev.map((o) => (o.order_id === order.order_id ? order : o))
+              );
+            } else {
+              void refreshCommerce(token);
+            }
+          },
+          onMessageComplete: ({ message }) => {
+            setMessages((prev) => [...prev, message]);
+            setStreamingText("");
+            setStreamingTools([]);
+            void refreshConversations(token);
+          },
+          onError: (err) => {
+            setChatError(`${err.code}: ${err.message}`);
+          },
+        },
+        controller.signal,
+        highValueApproval?.high_value_confirmation_id ?? null
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setChatError(err instanceof ApiError ? err.message : "Streaming connection interrupted.");
+      }
+    } finally {
+      setStreaming(false);
+      abortRef.current = null;
+      setStreamingText("");
+      setStreamingTools([]);
+      void refreshConversations(token);
+    }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void sendMessage();
+  };
+
+  // --- Direct Backend-Synced Commerce Handlers ---
+
+  const handleQuickAddDish = async (dishId: string) => {
+    if (!token) return;
+    setCartError(null);
+    setCartBusy(true);
+    try {
+      const updated = await api.addToCart(token, dishId, 1, false);
+      setCart(updated);
+      clearPreviewState();
+      setRightTab("cart");
+      setMobileCartOpen(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "DIFFERENT_RESTAURANT") {
+        const confirmSwitch = window.confirm(
+          `${err.message}\n\nReplace your current cart with this dish?`
+        );
+        if (confirmSwitch) {
+          try {
+            const replaced = await api.addToCart(token, dishId, 1, true);
+            setCart(replaced);
+            clearPreviewState();
+            setRightTab("cart");
+            setMobileCartOpen(true);
+          } catch (retryErr) {
+            setCartError(retryErr instanceof ApiError ? retryErr.message : "Failed to switch cart.");
+          }
+        }
+      } else {
+        setCartError(err instanceof ApiError ? err.message : "Failed to add dish.");
+      }
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
+  const handleUpdateQty = async (itemId: string, quantity: number) => {
+    if (!token) return;
+    setCartError(null);
+    setCartBusy(true);
+    try {
+      const updated = await api.updateCartItem(token, itemId, quantity);
+      setCart(updated);
+      clearPreviewState();
+    } catch (err) {
+      setCartError(err instanceof ApiError ? err.message : "Failed to update quantity.");
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
+  const handleRemoveItem = async (itemId: string) => {
+    if (!token) return;
+    setCartError(null);
+    setCartBusy(true);
+    try {
+      const updated = await api.removeCartItem(token, itemId);
+      setCart(updated);
+      clearPreviewState();
+    } catch (err) {
+      setCartError(err instanceof ApiError ? err.message : "Failed to remove item.");
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
+  const handleRequestPreview = async () => {
+    if (!token) return;
+    setCartError(null);
+    setCartBusy(true);
+    try {
+      const p = await api.previewOrder(token);
+      setPreview(p);
+      setHighValueApproval(null);
+    } catch (err) {
+      setCartError(err instanceof ApiError ? err.message : "Could not generate checkout preview.");
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
+  // SECURITY: Explicit user click on the high-value (> ₹2,000) approval card ONLY.
+  const handleApproveHighValue = async () => {
+    if (!token || !preview) return;
+    setCartError(null);
+    setCartBusy(true);
+    try {
+      const approval = await api.confirmHighValueOrder(
+        token,
+        preview.confirmation_id,
+        Number(preview.total).toFixed(2)
+      );
+      setHighValueApproval(approval);
+    } catch (err) {
+      setCartError(err instanceof ApiError ? err.message : "High-value approval failed.");
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
+  // Explicit final placement step.
+  const handleConfirmPlaceOrder = async () => {
+    if (!token || !preview) return;
+    setCartError(null);
+    setCartBusy(true);
+    try {
+      const placed = await api.placeOrder(
+        token,
+        preview.confirmation_id,
+        highValueApproval?.high_value_confirmation_id ?? null
+      );
+      setOrders((prev) => [placed, ...prev]);
+      clearPreviewState();
+      const updatedCart = await api.getCart(token);
+      setCart(updatedCart);
+      setRightTab("orders");
+    } catch (err) {
+      setCartError(err instanceof ApiError ? err.message : "Order placement failed.");
+    } finally {
+      setCartBusy(false);
+    }
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    if (!token) return;
+    setBusyOrderId(orderId);
+    setCartError(null);
+    try {
+      await api.cancelOrder(token, orderId, "Cancelled by user");
+      await refreshCommerce(token);
+    } catch (err) {
+      setCartError(err instanceof ApiError ? err.message : "Could not cancel order.");
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const handleAdvanceOrder = async (orderId: string) => {
+    if (!token) return;
+    setBusyOrderId(orderId);
+    setCartError(null);
+    try {
+      const updated = await api.advanceOrder(token, orderId);
+      setOrders((prev) => prev.map((o) => (o.order_id === updated.order_id ? updated : o)));
+    } catch (err) {
+      setCartError(err instanceof ApiError ? err.message : "Could not advance order status.");
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  if (bootstrapping) {
+    return (
+      <div className="flex h-full items-center justify-center" style={{ backgroundColor: "var(--bg)" }}>
+        <div className="flex items-center gap-2 text-sm" style={{ color: "var(--ink-muted)" }}>
+          <Sparkles className="h-4 w-4 animate-pulse" style={{ color: "var(--accent)" }} />
+          Loading Twiggy Genie…
+        </div>
+      </div>
+    );
+  }
+
+  if (!token || !user || !profile) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  const cartItemCount = cart?.items.reduce((sum, i) => sum + i.quantity, 0) ?? 0;
+
+  const sidebarContent = (
+    <div
+      className="flex h-full flex-col border-r"
+      style={{ backgroundColor: "var(--bg-subtle)", borderColor: "var(--border)" }}
+    >
+      <div className="flex items-center justify-between px-4 py-4">
+        <div className="flex items-center gap-2.5">
+          <div
+            className="flex h-8 w-8 items-center justify-center rounded-lg border"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              borderColor: "var(--border)",
+              color: "var(--accent)",
+            }}
+          >
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <span
+            className="text-lg font-medium tracking-tight"
+            style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
+          >
+            Twiggy Genie
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-label="Close sidebar"
+          className="rounded-lg p-1.5 lg:hidden"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="px-3">
+        <button
+          type="button"
+          onClick={handleNewConversation}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors hover:opacity-90"
+          style={{
+            backgroundColor: "var(--surface)",
+            borderColor: "var(--border-strong)",
+            color: "var(--ink)",
+          }}
+        >
+          <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+          New conversation
+        </button>
+      </div>
+
+      <nav className="mt-4 flex-1 overflow-y-auto px-3" aria-label="Conversation history">
+        <div
+          className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-wider"
+          style={{ color: "var(--ink-muted)" }}
+        >
+          History
+        </div>
+        {conversations.length === 0 ? (
+          <p className="px-2 py-2 text-xs" style={{ color: "var(--ink-muted)" }}>
+            No conversations yet.
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {conversations.map((conv) => {
+              const active = conv.id === activeConvId;
+              return (
+                <li
+                  key={conv.id}
+                  className="group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors"
+                  style={{
+                    backgroundColor: active ? "var(--surface)" : "transparent",
+                    border: active ? "1px solid var(--border)" : "1px solid transparent",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => void loadConversation(token, conv.id)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <p
+                      className="truncate text-xs font-medium"
+                      style={{ color: active ? "var(--ink)" : "var(--ink-secondary)" }}
+                    >
+                      {conv.title}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteConversation(conv.id)}
+                    aria-label={`Delete conversation ${conv.title}`}
+                    className="rounded p-1 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </nav>
+
+      <div className="space-y-2 border-t p-3" style={{ borderColor: "var(--border)" }}>
+        <button
+          type="button"
+          onClick={() => setShowProfileModal(true)}
+          className="flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors hover:opacity-90"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+        >
+          <div className="min-w-0">
+            <p className="truncate font-medium" style={{ color: "var(--ink)" }}>
+              {user.full_name}
+            </p>
+            <p className="truncate text-[11px] capitalize" style={{ color: "var(--ink-muted)" }}>
+              {profile.diet} · {profile.city}
+              {profile.allergens.length > 0 ? ` · No ${profile.allergens.join(", ")}` : ""}
+            </p>
+          </div>
+          <Settings2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
+        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-medium"
+            style={{
+              borderColor: "var(--border)",
+              color: "var(--ink-secondary)",
+              backgroundColor: "var(--surface)",
+            }}
+            aria-label="Toggle color theme"
+          >
+            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+            {theme === "light" ? "Dark" : "Light"}
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-medium"
+            style={{
+              borderColor: "var(--border)",
+              color: "var(--ink-secondary)",
+              backgroundColor: "var(--surface)",
+            }}
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign out
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex h-screen overflow-hidden" style={{ backgroundColor: "var(--bg)" }}>
+      {/* Desktop Left Sidebar */}
+      <div className="hidden w-[260px] shrink-0 lg:block">{sidebarContent}</div>
+
+      {/* Mobile Left Drawer */}
+      {mobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 flex bg-black/45 lg:hidden"
+          onClick={(e) => e.target === e.currentTarget && setMobileSidebarOpen(false)}
+        >
+          <div className="w-[270px] max-w-[85vw]">{sidebarContent}</div>
+        </div>
+      )}
+
+      {/* Main Chat Column */}
+      <main className="flex min-w-0 flex-1 flex-col">
+        <header
+          className="flex h-14 shrink-0 items-center justify-between border-b px-4"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+        >
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="Open conversations"
+              className="rounded-lg p-2 lg:hidden"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div>
+              <h1 className="text-sm font-semibold leading-tight" style={{ color: "var(--ink)" }}>
+                Genie Assistant
+              </h1>
+              <p className="text-[11px] capitalize" style={{ color: "var(--ink-muted)" }}>
+                {profile.diet} · {profile.city}
+                {profile.default_budget ? ` · Budget ₹${Number(profile.default_budget).toFixed(0)}` : ""}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileCartOpen(true)}
+            aria-label="Open cart drawer"
+            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium lg:hidden"
+            style={{ borderColor: "var(--border-strong)", color: "var(--ink)" }}
+          >
+            <ShoppingBag className="h-3.5 w-3.5" />
+            Cart
+            {cartItemCount > 0 && (
+              <span
+                className="tabular-nums rounded-full px-1.5 text-[10px] font-semibold"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
+              >
+                {cartItemCount}
+              </span>
+            )}
+          </button>
+        </header>
+
+        {/* Scrollable Message Thread */}
+        <div className="flex-1 overflow-y-auto px-4 py-6">
+          <div className="mx-auto max-w-3xl space-y-6">
+            {messages.length === 0 && !streaming && (
+              <div className="py-12 text-center animate-fade-up">
+                <div
+                  className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    borderColor: "var(--border)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  <Sparkles className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h2
+                  className="text-2xl font-medium tracking-tight"
+                  style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
+                >
+                  What are you craving today, {user.full_name.split(" ")[0]}?
+                </h2>
+                <p
+                  className="mx-auto mt-2 max-w-md text-sm"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  Every suggestion respects your dietary rules and excluded allergens, and orders never place without your explicit approval.
+                </p>
+
+                <div className="mx-auto mt-6 grid max-w-xl gap-2.5 sm:grid-cols-2">
+                  {STARTER_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void sendMessage(prompt)}
+                      className="rounded-xl border px-3.5 py-2.5 text-left text-xs font-medium transition-colors hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--surface)",
+                        borderColor: "var(--border)",
+                        color: "var(--ink-secondary)",
+                        boxShadow: "var(--shadow-sm)",
+                      }}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`animate-fade-up flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+              >
+                <div className={msg.role === "user" ? "max-w-[82%]" : "w-full"}>
+                  {msg.role === "assistant" && msg.tool_events?.length > 0 && (
+                    <ToolTimeline
+                      events={msg.tool_events}
+                      onQuickPrompt={(p) => void sendMessage(p)}
+                      onQuickAddDish={(id) => void handleQuickAddDish(id)}
+                    />
+                  )}
+                  <div
+                    className="whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-relaxed"
+                    style={
+                      msg.role === "user"
+                        ? {
+                            backgroundColor: "var(--accent)",
+                            color: "var(--accent-ink)",
+                          }
+                        : {
+                            backgroundColor: "var(--surface)",
+                            color: "var(--ink)",
+                            border: "1px solid var(--border)",
+                            boxShadow: "var(--shadow-sm)",
+                          }
+                    }
+                  >
+                    {msg.content}
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            {/* Active Streaming Turn */}
+            {streaming && (
+              <div className="w-full animate-fade-up" aria-live="polite">
+                {streamingTools.length > 0 && (
+                  <ToolTimeline
+                    events={streamingTools}
+                    onQuickPrompt={(p) => void sendMessage(p)}
+                    onQuickAddDish={(id) => void handleQuickAddDish(id)}
+                  />
+                )}
+                <div
+                  className="rounded-2xl border px-4 py-3 text-sm leading-relaxed"
+                  style={{
+                    backgroundColor: "var(--surface)",
+                    borderColor: "var(--border)",
+                    color: "var(--ink)",
+                  }}
+                >
+                  {streamingText ? (
+                    <span className="whitespace-pre-wrap">{streamingText}</span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: "var(--ink-muted)" }}>
+                      <span>Thinking</span>
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-current" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-current" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-current" />
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {chatError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  backgroundColor: "var(--danger-soft)",
+                  borderColor: "var(--danger)",
+                  color: "var(--danger)",
+                }}
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{chatError}</span>
+              </div>
+            )}
+
+            <div ref={chatEndRef} />
+          </div>
+        </div>
+
+        {/* Composer */}
+        <div
+          className="shrink-0 border-t px-4 py-3"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+        >
+          <form onSubmit={handleSubmit} className="mx-auto flex max-w-3xl items-center gap-2">
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              disabled={streaming}
+              placeholder="Ask Genie for spicy veg under ₹300, Jain lunch, or checkout preview…"
+              aria-label="Message Twiggy Genie"
+              className="flex-1 rounded-xl border px-4 py-2.5 text-sm disabled:opacity-60"
+              style={{
+                backgroundColor: "var(--bg)",
+                borderColor: "var(--border-strong)",
+                color: "var(--ink)",
+              }}
+            />
+            {streaming ? (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                aria-label="Stop generating"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border px-4 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--danger)",
+                  backgroundColor: "var(--danger-soft)",
+                  color: "var(--danger)",
+                }}
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                aria-label="Send message"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-opacity disabled:opacity-45"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
+              >
+                <SendHorizontal className="h-4 w-4" />
+                Send
+              </button>
+            )}
+          </form>
+        </div>
+      </main>
+
+      {/* Desktop Right Cart Panel */}
+      <div className="hidden w-[360px] shrink-0 lg:block">
+        <CartPanel
+          activeTab={rightTab}
+          onTabChange={setRightTab}
+          cart={cart}
+          preview={preview}
+          highValueApproval={highValueApproval}
+          orders={orders}
+          busy={cartBusy}
+          busyOrderId={busyOrderId}
+          cartError={cartError}
+          onUpdateQty={(id, qty) => void handleUpdateQty(id, qty)}
+          onRemoveItem={(id) => void handleRemoveItem(id)}
+          onRequestPreview={() => void handleRequestPreview()}
+          onApproveHighValue={() => void handleApproveHighValue()}
+          onConfirmPlaceOrder={() => void handleConfirmPlaceOrder()}
+          onCancelPreview={clearPreviewState}
+          onCancelOrder={(id) => void handleCancelOrder(id)}
+          onAdvanceOrder={(id) => void handleAdvanceOrder(id)}
+        />
+      </div>
+
+      {/* Mobile Cart Drawer */}
+      {mobileCartOpen && (
+        <div
+          className="fixed inset-0 z-40 flex justify-end bg-black/45 lg:hidden"
+          onClick={(e) => e.target === e.currentTarget && setMobileCartOpen(false)}
+        >
+          <div className="w-[360px] max-w-[92vw]">
+            <CartPanel
+              activeTab={rightTab}
+              onTabChange={setRightTab}
+              cart={cart}
+              preview={preview}
+              highValueApproval={highValueApproval}
+              orders={orders}
+              busy={cartBusy}
+              busyOrderId={busyOrderId}
+              cartError={cartError}
+              onUpdateQty={(id, qty) => void handleUpdateQty(id, qty)}
+              onRemoveItem={(id) => void handleRemoveItem(id)}
+              onRequestPreview={() => void handleRequestPreview()}
+              onApproveHighValue={() => void handleApproveHighValue()}
+              onConfirmPlaceOrder={() => void handleConfirmPlaceOrder()}
+              onCancelPreview={clearPreviewState}
+              onCancelOrder={(id) => void handleCancelOrder(id)}
+              onAdvanceOrder={(id) => void handleAdvanceOrder(id)}
+              onCloseMobile={() => setMobileCartOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {showProfileModal && (
+        <ProfileModal
+          token={token}
+          profile={profile}
+          onSaved={(updated) => {
+            setProfile(updated);
+            clearPreviewState();
+            void refreshCommerce(token);
+          }}
+          onClose={() => setShowProfileModal(false)}
+        />
+      )}
+    </div>
+  );
+}

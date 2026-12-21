@@ -130,3 +130,41 @@ Exactly 8 tools are registered (none accept `user_id`; all enforce Pydantic inpu
 6. `place_order(confirmation_id, high_value_confirmation_id?)` → `OrderView`
 7. `track_order(order_id)` → `OrderView`
 8. `cancel_order(order_id, reason?)` → `CancelOrderResult`
+
+---
+
+## 9. Phase 3 — Genie Agent, Conversations & SSE Streaming
+
+### Agent Architecture
+```text
+React 19 Frontend ──(HTTP / SSE)──► /api/agent/* ──► Genie Orchestrator ──► Gemini (google-genai)
+                                                            │
+                                                            ▼
+                                               Shared 8-Tool Adapter (app/agent/tool_adapter.py)
+                                                            │
+                                                            ▼
+                                               Shared Commerce Services (app/commerce/*) ──► Neon PG
+```
+
+- **Shared tool execution decision:** Both `/mcp` (`app/mcp/server.py`) and Genie (`app/agent/tool_adapter.py`) call the exact same `app/commerce/*` services with identical validation and user scoping — avoiding redundant HTTP loopback calls inside the monolith while guaranteeing zero duplicated business rules.
+- **No 9th tool:** `POST /api/orders/confirm-high-value` is intentionally **excluded** from both MCP and Genie's tool declarations; only an explicit user click in the frontend invokes it.
+- **Same-turn confirmation guard:** `orchestrator.py` blocks `place_order` in code whenever `add_to_cart` or `preview_order` ran during the same user turn (`EXPLICIT_CONFIRMATION_REQUIRED`).
+- **Gemini configuration:** Configured via `GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-2.5-flash`). Never exposed to the frontend. Automated tests inject a scripted `AgentLLMProvider` so normal pytest runs make zero paid API calls.
+
+### Conversation Persistence (`0003_phase3_conversations`)
+- `conversations`: UUID PK, `user_id` FK (`CASCADE`), `title`, UTC timestamps.
+- `conversation_messages`: UUID PK, `conversation_id` FK (`CASCADE`), `user_id` FK (`CASCADE`), `role` (`user|assistant`), `content`, `JSONB` `tool_events`, optional `client_message_id` with partial unique index `(conversation_id, client_message_id)` for duplicate-submission protection.
+
+### SSE Event Protocol (`POST /api/agent/conversations/{id}/messages/stream`)
+- `message_start`: `{conversation_id, message_id}`
+- `tool_start`: `{call_id, name, label, status: "running", args}`
+- `tool_result`: `{call_id, name, label, status: "completed", args, summary, data}`
+- `tool_error`: `{call_id, name, label, status: "failed", args, summary, error}`
+- `cart_updated`: `{cart}`
+- `order_preview`: `{preview}`
+- `approval_required`: `{confirmation_id, total, requires_high_value_confirmation, expires_at}`
+- `order_placed`: `{order}`
+- `order_status`: `{order_id, status, order?}`
+- `message_delta`: `{delta}`
+- `message_complete`: `{conversation_id, message}`
+- `error`: `{code, message, details?}`

@@ -1,0 +1,232 @@
+export type DietType = "veg" | "nonveg" | "jain" | "eggetarian";
+export type VegType = "veg" | "egg" | "nonveg";
+export type OrderStatus =
+  | "PLACED"
+  | "ACCEPTED"
+  | "PREPARING"
+  | "OUT_FOR_DELIVERY"
+  | "DELIVERED"
+  | "CANCELLED";
+
+export interface User {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserProfile {
+  id: string;
+  user_id: string;
+  full_name: string | null;
+  diet: DietType;
+  allergens: string[];
+  city: string;
+  address: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  default_budget: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: "bearer";
+  user: User;
+  profile: UserProfile;
+}
+
+export interface RestaurantSummary {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  description: string;
+  description_flagged_untrusted: boolean;
+  rating: string;
+  open_hours: string;
+  is_open: boolean;
+  price_band: number;
+  distance_km: string | null;
+  eta_minutes: number | null;
+  eta_is_approximate: boolean | null;
+  eta_note: string | null;
+  matching_dish_count: number | null;
+}
+
+export interface DishSummary {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: VegType;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price: string;
+  prep_minutes: number;
+  rating: string;
+  eligible: boolean;
+  ineligibility_reasons: string[];
+}
+
+export interface CartItemView {
+  item_id: string;
+  dish_id: string;
+  dish_name: string;
+  veg_type: VegType;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  prep_minutes: number;
+  quantity: number;
+  unit_price: string;
+  line_total: string;
+  eligible: boolean;
+  ineligibility_reasons: string[];
+}
+
+export interface CartView {
+  cart_id: string | null;
+  restaurant: RestaurantSummary | null;
+  items: CartItemView[];
+  subtotal: string;
+  delivery_fee: string;
+  total: string;
+  currency: string;
+  eta_minutes: number | null;
+  eta_is_approximate: boolean | null;
+  eta_note: string | null;
+  warnings: string[];
+}
+
+export interface OrderPreviewView {
+  confirmation_id: string;
+  expires_at: string;
+  restaurant: RestaurantSummary;
+  items: CartItemView[];
+  subtotal: string;
+  delivery_fee: string;
+  total: string;
+  currency: string;
+  distance_km: string;
+  eta_minutes: number;
+  eta_is_approximate: boolean;
+  eta_note: string;
+  delivery_address: string;
+  delivery_city: string;
+  requires_high_value_confirmation: boolean;
+  high_value_threshold: string;
+  warnings: string[];
+}
+
+export interface ConfirmHighValueResponse {
+  confirmation_id: string;
+  high_value_confirmation_id: string;
+  approved_total: string;
+  currency: string;
+  expires_at: string;
+  message: string;
+}
+
+export interface OrderItemView {
+  id: string;
+  dish_id: string | null;
+  dish_name_snapshot: string;
+  unit_price_snapshot: string;
+  quantity: number;
+  line_total: string;
+  veg_type_snapshot: VegType;
+  jain_friendly_snapshot: boolean;
+  allergens_snapshot: string[];
+}
+
+export interface OrderTimelineStep {
+  status: OrderStatus;
+  reached: boolean;
+}
+
+export interface OrderView {
+  order_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  status: OrderStatus;
+  subtotal: string;
+  delivery_fee: string;
+  total: string;
+  currency: string;
+  distance_km: string;
+  eta_minutes: number;
+  eta_is_approximate: boolean;
+  eta_note: string;
+  delivery_address: string;
+  delivery_city: string;
+  can_cancel: boolean;
+  timeline: OrderTimelineStep[];
+  items: OrderItemView[];
+  status_updated_at: string;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  created_at: string;
+}
+
+export type ToolStatus = "pending" | "running" | "completed" | "failed";
+
+export interface ToolEvent {
+  call_id: string;
+  name: string;
+  label: string;
+  status: ToolStatus;
+  args: Record<string, unknown>;
+  summary?: string | null;
+  data?: Record<string, unknown> | null;
+  error?: { code: string; message: string; details?: unknown } | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant";
+  content: string;
+  tool_events: ToolEvent[];
+  created_at: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  message_count: number;
+  last_message_preview: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationDetail {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  messages: ChatMessage[];
+}
+
+export interface SSEHandlers {
+  onMessageStart?: (data: { conversation_id: string; message_id: string }) => void;
+  onMessageDelta?: (data: { delta: string }) => void;
+  onToolStart?: (data: ToolEvent) => void;
+  onToolResult?: (data: ToolEvent) => void;
+  onToolError?: (data: ToolEvent) => void;
+  onCartUpdated?: (data: { cart: CartView }) => void;
+  onOrderPreview?: (data: { preview: OrderPreviewView }) => void;
+  onApprovalRequired?: (data: {
+    confirmation_id: string;
+    total: string;
+    requires_high_value_confirmation: boolean;
+    expires_at: string;
+  }) => void;
+  onOrderPlaced?: (data: { order: OrderView }) => void;
+  onOrderStatus?: (data: { order_id: string; status: OrderStatus; order?: OrderView }) => void;
+  onMessageComplete?: (data: { conversation_id: string; message: ChatMessage }) => void;
+  onError?: (data: { code: string; message: string }) => void;
+}

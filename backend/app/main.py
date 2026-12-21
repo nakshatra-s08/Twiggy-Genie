@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.routing import Route
 
+from app.agent.routes import router as agent_router
 from app.api.cart import router as cart_router
 from app.api.eval import router as eval_router
 from app.api.orders import router as orders_router
@@ -46,11 +47,11 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title="Twiggy Genie API",
-        version="0.2.0",
+        version="0.3.0",
         description=(
             "Twiggy Genie modular monolith: PostgreSQL catalogue, JWT authentication, "
-            "commerce engine (restaurants, menus, cart, ETA, confirmations, orders), "
-            "and Streamable HTTP MCP server at /mcp."
+            "commerce engine, Streamable HTTP MCP server at /mcp, and Gemini-powered "
+            "Genie streaming AI agent."
         ),
         docs_url="/docs",
         redoc_url="/redoc",
@@ -133,13 +134,14 @@ def create_app() -> FastAPI:
             content={"status": "ok", "database": "connected", "env": settings.app_env},
         )
 
-    # Register REST routers (Phases 1 & 2)
+    # Register REST routers (Phases 1, 2 & 3)
     application.include_router(auth_router)
     application.include_router(profile_router)
     application.include_router(eval_router)
     application.include_router(restaurants_router)
     application.include_router(cart_router)
     application.include_router(orders_router)
+    application.include_router(agent_router)
 
     # Register exact /mcp Streamable HTTP endpoint (no 307 redirect on POST /mcp)
     application.router.routes.append(
