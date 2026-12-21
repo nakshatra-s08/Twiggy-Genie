@@ -1,0 +1,32 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Local databases (tests/dev)
+*.db
+*.sqlite
+*.sqlite3
+
+# Dataset archive (raw extracted data in backend/data is tracked; keep original zip untracked)
+*.zip
+
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
