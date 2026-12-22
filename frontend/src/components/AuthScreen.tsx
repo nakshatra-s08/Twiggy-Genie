@@ -142,11 +142,18 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === "signup" && (
               <div>
-                <label className="mb-1 block text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
+                <label
+                  htmlFor="auth-full-name"
+                  className="mb-1 block text-xs font-medium"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
                   Full name
                 </label>
                 <input
+                  id="auth-full-name"
+                  name="full_name"
                   type="text"
+                  autoComplete="name"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -162,13 +169,20 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
             )}
 
             <div>
-              <label className="mb-1 block text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
+              <label
+                htmlFor="auth-email"
+                className="mb-1 block text-xs font-medium"
+                style={{ color: "var(--ink-secondary)" }}
+              >
                 Email
               </label>
               <input
+                id="auth-email"
+                name="email"
                 type="email"
                 required
                 autoComplete="email"
+                spellCheck={false}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
@@ -182,10 +196,16 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
+              <label
+                htmlFor="auth-password"
+                className="mb-1 block text-xs font-medium"
+                style={{ color: "var(--ink-secondary)" }}
+              >
                 Password
               </label>
               <input
+                id="auth-password"
+                name="password"
                 type="password"
                 required
                 minLength={mode === "signup" ? 8 : 1}
@@ -206,10 +226,17 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
               <>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="mb-1 block text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
+                    <label
+                      htmlFor="auth-city"
+                      className="mb-1 block text-xs font-medium"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
                       City
                     </label>
                     <select
+                      id="auth-city"
+                      name="city"
+                      autoComplete="address-level2"
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
                       className="w-full rounded-lg border px-3 py-2 text-sm"
@@ -227,10 +254,16 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                     </select>
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
+                    <label
+                      htmlFor="auth-budget"
+                      className="mb-1 block text-xs font-medium"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
                       Default budget (₹)
                     </label>
                     <input
+                      id="auth-budget"
+                      name="default_budget"
                       type="number"
                       min="1"
                       value={budget}
@@ -296,11 +329,18 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
+                  <label
+                    htmlFor="auth-address"
+                    className="mb-1 block text-xs font-medium"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
                     Delivery address (optional)
                   </label>
                   <input
+                    id="auth-address"
+                    name="street-address"
                     type="text"
+                    autoComplete="street-address"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="Street, area, landmark"
