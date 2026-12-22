@@ -353,3 +353,35 @@ def test_agent_returns_clean_error_when_gemini_key_missing(
         assert any(n == "error" and d["code"] == "AGENT_NOT_CONFIGURED" for n, d in events)
     finally:
         settings.gemini_api_key = orig_key
+
+
+def test_gemini_error_mapping_and_secret_redaction(caplog) -> None:
+    from app.agent.gemini_client import _map_gemini_error, _sanitize_error_detail
+
+    class _FakeProviderError(Exception):
+        def __init__(self, msg: str, code: int, status: str) -> None:
+            super().__init__(msg)
+            self.code = code
+            self.status = status
+
+    # Secret redaction
+    scrubbed = _sanitize_error_detail("bad key AQ.AbCdEfGhIjKlMnOpQrStUvWxYz and Bearer tok123")
+    assert "AQ.AbCdEf" not in scrubbed
+    assert "tok123" not in scrubbed
+    assert "[REDACTED]" in scrubbed
+
+    # Status mappings
+    e404 = _map_gemini_error(_FakeProviderError("no longer available", 404, "NOT_FOUND"), "gemini-2.5-flash")
+    assert e404.code == "LLM_MODEL_UNAVAILABLE" and e404.status_code == 502
+
+    e401 = _map_gemini_error(_FakeProviderError("invalid key", 401, "UNAUTHENTICATED"), "m")
+    assert e401.code == "LLM_AUTH_ERROR" and e401.status_code == 502
+
+    e429 = _map_gemini_error(_FakeProviderError("quota exceeded", 429, "RESOURCE_EXHAUSTED"), "m")
+    assert e429.code == "LLM_RATE_LIMIT" and e429.status_code == 429
+
+    e503 = _map_gemini_error(_FakeProviderError("high demand", 503, "UNAVAILABLE"), "m")
+    assert e503.code == "LLM_UNAVAILABLE" and e503.status_code == 503
+
+    e400 = _map_gemini_error(_FakeProviderError("bad arg", 400, "INVALID_ARGUMENT"), "m")
+    assert e400.code == "LLM_INVALID_REQUEST" and e400.status_code == 502

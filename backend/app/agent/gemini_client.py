@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -11,6 +13,18 @@ from google.genai import types
 from app.agent.tool_adapter import get_gemini_tool_declarations
 from app.commerce.errors import CommerceError
 from app.config import Settings
+
+logger = logging.getLogger(__name__)
+
+_SECRET_SCRUB_RE = re.compile(
+    r"(AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_.-]{10,}|Bearer\s+\S+|api[_-]?key=\S+)",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_error_detail(message: str) -> str:
+    """Redact potential API keys, bearer tokens, or query secrets from log messages."""
+    return _SECRET_SCRUB_RE.sub("[REDACTED]", message)[:500]
 
 
 @dataclass
@@ -50,6 +64,65 @@ def _to_genai_tool() -> types.Tool:
     return types.Tool(function_declarations=declarations)
 
 
+def _map_gemini_error(exc: Exception, model: str) -> CommerceError:
+    """Log safe server-side diagnostics and map provider errors to clean codes."""
+    exc_class = type(exc).__name__
+    provider_code = getattr(exc, "code", None)
+    provider_status = getattr(exc, "status", None)
+    sanitized_detail = _sanitize_error_detail(str(exc))
+
+    logger.error(
+        "Gemini request failed: model=%s exc=%s code=%s status=%s detail=%s",
+        model,
+        exc_class,
+        provider_code,
+        provider_status,
+        sanitized_detail,
+    )
+
+    lower = sanitized_detail.lower()
+    if provider_code in (401, 403) or "unauthenticated" in lower or "api key not valid" in lower:
+        return CommerceError(
+            "LLM_AUTH_ERROR",
+            "AI provider authentication failed. Please check the server API key configuration.",
+            status_code=502,
+        )
+    if provider_code == 404 or "not_found" in lower or "no longer available" in lower:
+        return CommerceError(
+            "LLM_MODEL_UNAVAILABLE",
+            "The configured AI model is unavailable for this API key. Please contact the administrator.",
+            status_code=502,
+        )
+    if (
+        provider_code == 429
+        or "rate limit" in lower
+        or "quota" in lower
+        or "resource_exhausted" in lower
+    ):
+        return CommerceError(
+            "LLM_RATE_LIMIT",
+            "Genie is temporarily rate-limited by the AI provider. Please retry in a few seconds.",
+            status_code=429,
+        )
+    if provider_code == 400 or "invalid_argument" in lower:
+        return CommerceError(
+            "LLM_INVALID_REQUEST",
+            "Genie could not process this request with the AI provider.",
+            status_code=502,
+        )
+    if provider_code in (503, 504) or "unavailable" in lower or "timeout" in lower:
+        return CommerceError(
+            "LLM_UNAVAILABLE",
+            "The AI provider is temporarily unavailable. Please try again shortly.",
+            status_code=503,
+        )
+    return CommerceError(
+        "LLM_ERROR",
+        "Genie encountered an error while communicating with the AI provider.",
+        status_code=502,
+    )
+
+
 class GeminiLLMProvider:
     """Production Gemini API provider backed by google-genai SDK."""
 
@@ -83,27 +156,10 @@ class GeminiLLMProvider:
                 config=config,
             )
         except Exception as exc:
-            err_msg = str(exc)
-            lower = err_msg.lower()
-            if "429" in lower or "rate limit" in lower or "quota" in lower or "resource_exhausted" in lower:
-                raise CommerceError(
-                    "LLM_RATE_LIMIT",
-                    "Genie is temporarily rate-limited by the AI provider. Please retry in a few seconds.",
-                    status_code=429,
-                ) from exc
-            if "401" in lower or "403" in lower or "api key" in lower or "unauthenticated" in lower:
-                raise CommerceError(
-                    "LLM_AUTH_ERROR",
-                    "AI provider authentication failed. Check server GEMINI_API_KEY configuration.",
-                    status_code=502,
-                ) from exc
-            raise CommerceError(
-                "LLM_ERROR",
-                "Genie encountered an error while communicating with the AI provider.",
-                status_code=502,
-            ) from exc
+            raise _map_gemini_error(exc, self._model) from exc
 
         if not response or not getattr(response, "candidates", None):
+            logger.error("Gemini returned empty candidates: model=%s", self._model)
             raise CommerceError(
                 "LLM_INVALID_RESPONSE",
                 "AI provider returned an empty response.",
@@ -152,6 +208,7 @@ def build_function_response_content(
         types.Part.from_function_response(
             name=call.name,
             response=payload,
+            id=call.id if call.id and not call.id.startswith("fc-") else None,
         )
         for call, payload in responses
     ]

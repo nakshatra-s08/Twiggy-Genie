@@ -120,7 +120,7 @@ Never point `TEST_DATABASE_URL` at your main seeded database.
 Set in `backend/.env` (server-side only — never expose to the frontend):
 ```env
 GEMINI_API_KEY=<your Gemini API key>
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 AGENT_MAX_TOOL_STEPS=6
 AGENT_HISTORY_LIMIT=20
 AGENT_TIMEOUT_SECONDS=45

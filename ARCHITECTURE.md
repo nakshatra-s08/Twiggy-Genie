@@ -149,7 +149,7 @@ React 19 Frontend ──(HTTP / SSE)──► /api/agent/* ──► Genie Orche
 - **Shared tool execution decision:** Both `/mcp` (`app/mcp/server.py`) and Genie (`app/agent/tool_adapter.py`) call the exact same `app/commerce/*` services with identical validation and user scoping — avoiding redundant HTTP loopback calls inside the monolith while guaranteeing zero duplicated business rules.
 - **No 9th tool:** `POST /api/orders/confirm-high-value` is intentionally **excluded** from both MCP and Genie's tool declarations; only an explicit user click in the frontend invokes it.
 - **Same-turn confirmation guard:** `orchestrator.py` blocks `place_order` in code whenever `add_to_cart` or `preview_order` ran during the same user turn (`EXPLICIT_CONFIRMATION_REQUIRED`).
-- **Gemini configuration:** Configured via `GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-2.5-flash`). Never exposed to the frontend. Automated tests inject a scripted `AgentLLMProvider` so normal pytest runs make zero paid API calls.
+- **Gemini configuration:** Configured via `GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.5-flash-lite`). Never exposed to the frontend. Automated tests inject a scripted `AgentLLMProvider` so normal pytest runs make zero paid API calls.
 
 ### Conversation Persistence (`0003_phase3_conversations`)
 - `conversations`: UUID PK, `user_id` FK (`CASCADE`), `title`, UTC timestamps.
