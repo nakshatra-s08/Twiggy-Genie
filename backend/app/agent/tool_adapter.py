@@ -61,7 +61,7 @@ def get_gemini_tool_declarations() -> list[dict[str, Any]]:
                 "properties": {
                     "city": {"type": "STRING", "description": "City name (e.g., Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune)."},
                     "cuisine": {"type": "STRING", "description": "Cuisine filter (e.g., South Indian, North Indian, Chinese, Biryani, Desserts, Street Food, Healthy, Seafood)."},
-                    "query": {"type": "STRING", "description": "Restaurant name or cuisine keyword."},
+                    "query": {"type": "STRING", "description": "Restaurant name or cuisine keyword ONLY (never flavor/speed adjectives like 'spicy' or 'fast')."},
                     "diet": {"type": "STRING", "enum": ["veg", "eggetarian", "nonveg", "jain"]},
                     "vegetarian_only": {"type": "BOOLEAN"},
                     "exclude_allergens": {"type": "ARRAY", "items": {"type": "STRING"}},
@@ -206,8 +206,11 @@ def _summarize_result(name: str, data: dict[str, Any]) -> str:
         count = data.get("total_found", 0)
         return f"Found {count} matching restaurant{'s' if count != 1 else ''}"
     if name == "get_menu":
-        rname = (data.get("restaurant") or {}).get("name", "restaurant")
-        return f"Loaded {data.get('total_dishes', 0)} eligible dishes from {rname}"
+        rest = data.get("restaurant") or {}
+        rname = rest.get("display_name") or rest.get("name", "restaurant")
+        rid = rest.get("id")
+        label = f"{rname} | {rid}" if rid else rname
+        return f"Loaded {data.get('total_dishes', 0)} eligible dishes from {label}"
     if name in {"add_to_cart", "view_cart"}:
         items = data.get("items") or []
         return f"Cart has {sum(i.get('quantity', 0) for i in items)} item(s) · ₹{data.get('total', 0)}"

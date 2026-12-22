@@ -268,6 +268,8 @@ def preview_order(
         restaurant=build_restaurant_summary(
             restaurant,
             distance_km=eta_est.distance_km,
+            min_prep_minutes=max((i.prep_minutes for i in item_views), default=None),
+            travel_minutes=eta_est.travel_minutes,
             eta_minutes=eta_est.eta_minutes,
             eta_is_approximate=eta_est.is_approximate,
         ),

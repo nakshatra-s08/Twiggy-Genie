@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, Clock, FastForward, XCircle } from "lucide-react";
 import type { OrderStatus, OrderView } from "../types";
+import { formatRestaurantDisplayName } from "../utils/format";
 
 const STEPS: OrderStatus[] = [
   "PLACED",
@@ -59,14 +60,25 @@ export function OrderTracker({
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-                  {order.restaurant_name}
-                </h3>
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+                    {formatRestaurantDisplayName(order.restaurant_name, order.restaurant_id)}
+                  </h3>
+                  <span className="text-[10px]" style={{ color: "var(--border-strong)" }} aria-hidden="true">
+                    |
+                  </span>
+                  <code
+                    className="text-[10px]"
+                    style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
+                  >
+                    {order.restaurant_id}
+                  </code>
+                </div>
                 <code
                   className="text-[10px]"
                   style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
                 >
-                  #{order.order_id.slice(0, 8)}
+                  Order #{order.order_id.slice(0, 8)}
                 </code>
               </div>
               <span

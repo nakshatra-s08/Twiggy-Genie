@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import re
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,18 +27,37 @@ from app.config import Settings
 from app.database.models import Dish, Restaurant, UserProfile
 
 
+_RESTAURANT_ID_RE = re.compile(r"^R0*(\d+)$", re.IGNORECASE)
+
+
+def format_restaurant_display_name(name: str, restaurant_id: str) -> str:
+    """Strip a trailing numeric suffix only when it matches the restaurant's synthetic ID number.
+
+    Original dataset names are preserved verbatim in the database and `name` field.
+    """
+    match = _RESTAURANT_ID_RE.match((restaurant_id or "").strip())
+    if not match:
+        return name
+    suffix_num = match.group(1)
+    suffix_re = re.compile(rf"\s+0*{re.escape(suffix_num)}$")
+    cleaned = suffix_re.sub("", name).strip()
+    return cleaned or name
+
+
 def format_eta_note(is_approximate: bool | None) -> str | None:
     if is_approximate is None:
         return None
     if is_approximate:
-        return "Approximate ETA using city-centre fallback coordinates; not guaranteed."
-    return "Estimated ETA based on prep time and Haversine distance; not guaranteed."
+        return "Approximate total ETA (prep + travel) using city-centre fallback coordinates; not guaranteed."
+    return "Estimated total ETA (prep + Haversine travel time); not guaranteed."
 
 
 def build_restaurant_summary(
     restaurant: Restaurant,
     *,
     distance_km: Decimal | None = None,
+    min_prep_minutes: int | None = None,
+    travel_minutes: int | None = None,
     eta_minutes: int | None = None,
     eta_is_approximate: bool | None = None,
     matching_dish_count: int | None = None,
@@ -45,6 +65,7 @@ def build_restaurant_summary(
     return RestaurantSummary(
         id=restaurant.id,
         name=restaurant.name,
+        display_name=format_restaurant_display_name(restaurant.name, restaurant.id),
         city=restaurant.city,
         cuisine=restaurant.cuisine,
         description=restaurant.description,
@@ -54,6 +75,8 @@ def build_restaurant_summary(
         is_open=restaurant.is_open,
         price_band=restaurant.price_band,
         distance_km=distance_km,
+        min_prep_minutes=min_prep_minutes,
+        travel_minutes=travel_minutes,
         eta_minutes=eta_minutes,
         eta_is_approximate=eta_is_approximate,
         eta_note=format_eta_note(eta_is_approximate),
@@ -131,6 +154,8 @@ def search_restaurants(
 
     results: list[RestaurantSummary] = []
     used_fallback_anywhere = False
+    excluded_by_eta_count = 0
+    fastest_excluded_eta: int | None = None
     for restaurant in restaurants:
         eligible_dishes = []
         for dish in dishes_by_restaurant.get(restaurant.id, []):
@@ -171,17 +196,34 @@ def search_restaurants(
 
         if max_eta_minutes is not None:
             if eta_est is None or eta_est.eta_minutes > max_eta_minutes:
+                if eta_est is not None:
+                    excluded_by_eta_count += 1
+                    if fastest_excluded_eta is None or eta_est.eta_minutes < fastest_excluded_eta:
+                        fastest_excluded_eta = eta_est.eta_minutes
                 continue
 
         results.append(
             build_restaurant_summary(
                 restaurant,
                 distance_km=eta_est.distance_km if eta_est else None,
+                min_prep_minutes=prep_ref,
+                travel_minutes=eta_est.travel_minutes if eta_est else None,
                 eta_minutes=eta_est.eta_minutes if eta_est else None,
                 eta_is_approximate=eta_est.is_approximate if eta_est else None,
                 matching_dish_count=len(eligible_dishes),
             )
         )
+
+    if max_eta_minutes is not None and excluded_by_eta_count > 0:
+        if not results and fastest_excluded_eta is not None:
+            warnings.append(
+                f"No matching restaurants meet the {max_eta_minutes}-minute ETA limit "
+                f"({excluded_by_eta_count} excluded; fastest available is ~{fastest_excluded_eta} min including prep + travel)."
+            )
+        else:
+            warnings.append(
+                f"{excluded_by_eta_count} restaurant(s) exceeded the {max_eta_minutes}-minute ETA limit and were excluded."
+            )
 
     if used_fallback_anywhere:
         warnings.append(
@@ -297,6 +339,8 @@ def get_menu(
         restaurant=build_restaurant_summary(
             restaurant,
             distance_km=eta_est.distance_km if eta_est else None,
+            min_prep_minutes=prep_ref,
+            travel_minutes=eta_est.travel_minutes if eta_est else None,
             eta_minutes=eta_est.eta_minutes if eta_est else None,
             eta_is_approximate=eta_est.is_approximate if eta_est else None,
             matching_dish_count=sum(1 for m in menu_items if m.eligible),

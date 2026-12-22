@@ -26,6 +26,10 @@ class RestaurantSummary(BaseModel):
 
     id: str
     name: str
+    display_name: str | None = Field(
+        default=None,
+        description="Clean display name with synthetic trailing ID suffix removed when it matches the restaurant ID.",
+    )
     city: str
     cuisine: str
     description: str = Field(
@@ -38,6 +42,8 @@ class RestaurantSummary(BaseModel):
     is_open: bool
     price_band: int
     distance_km: Decimal | None = None
+    min_prep_minutes: int | None = None
+    travel_minutes: int | None = None
     eta_minutes: int | None = None
     eta_is_approximate: bool | None = None
     eta_note: str | None = None

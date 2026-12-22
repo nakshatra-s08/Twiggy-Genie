@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { CartPanel } from "./components/CartPanel";
+import { MarkdownMessage } from "./components/MarkdownMessage";
 import { ProfileModal } from "./components/ProfileModal";
 import { ToolTimeline } from "./components/ToolTimeline";
 import { api, ApiError, streamAgentMessage } from "./services/api";
@@ -780,7 +781,7 @@ export default function App() {
                     />
                   )}
                   <div
-                    className="whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-relaxed"
+                    className="rounded-2xl px-4 py-3 text-sm leading-relaxed"
                     style={
                       msg.role === "user"
                         ? {
@@ -795,7 +796,11 @@ export default function App() {
                           }
                     }
                   >
-                    {msg.content}
+                    {msg.role === "assistant" ? (
+                      <MarkdownMessage content={msg.content} />
+                    ) : (
+                      <span className="whitespace-pre-wrap">{msg.content}</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -820,7 +825,7 @@ export default function App() {
                   }}
                 >
                   {streamingText ? (
-                    <span className="whitespace-pre-wrap">{streamingText}</span>
+                    <MarkdownMessage content={streamingText} />
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: "var(--ink-muted)" }}>
                       <span>Thinking</span>

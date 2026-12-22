@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { DishSummary, RestaurantSummary, ToolEvent } from "../types";
+import { formatRestaurantDisplayName } from "../utils/format";
 import { DietaryBadge } from "./DietaryBadge";
 
 function ToolStatusIcon({ status }: { status: ToolEvent["status"] }) {
@@ -127,7 +128,9 @@ export function ToolTimeline({
                 className="grid gap-2 border-t p-2.5 sm:grid-cols-2"
                 style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
               >
-                {restaurants.map((r) => (
+                {restaurants.map((r) => {
+                  const cleanName = formatRestaurantDisplayName(r.name, r.id, r.display_name);
+                  return (
                   <div
                     key={r.id}
                     className="flex flex-col justify-between rounded-lg border p-2.5"
@@ -136,9 +139,12 @@ export function ToolTimeline({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-semibold" style={{ color: "var(--ink)" }}>
-                              {r.name}
+                              {cleanName}
+                            </span>
+                            <span className="text-[10px]" style={{ color: "var(--border-strong)" }} aria-hidden="true">
+                              |
                             </span>
                             <code
                               className="text-[10px]"
@@ -159,11 +165,16 @@ export function ToolTimeline({
                           {r.rating}
                         </span>
                       </div>
-                      <div className="mt-1.5 flex items-center gap-2 text-[11px]" style={{ color: "var(--ink-muted)" }}>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: "var(--ink-muted)" }}>
                         {r.eta_minutes !== null && (
-                          <span className="tabular-nums inline-flex items-center gap-1">
+                          <span className="tabular-nums inline-flex items-center gap-1" title={r.eta_note || undefined}>
                             <Clock className="h-3 w-3" aria-hidden="true" />
-                            ~{r.eta_minutes} min{r.eta_is_approximate ? " (approx)" : ""}
+                            ~{r.eta_minutes} min
+                            {r.min_prep_minutes != null && r.travel_minutes != null
+                              ? ` (${r.min_prep_minutes}m prep + ${r.travel_minutes}m travel)`
+                              : r.eta_is_approximate
+                                ? " (approx)"
+                                : ""}
                           </span>
                         )}
                         {r.matching_dish_count !== null && (
@@ -182,7 +193,7 @@ export function ToolTimeline({
                     </div>
                     <button
                       type="button"
-                      onClick={() => onQuickPrompt(`Show me eligible dishes from ${r.name} (${r.id})`)}
+                      onClick={() => onQuickPrompt(`Show me eligible dishes from ${cleanName} (${r.id})`)}
                       className="mt-2 w-full rounded-md border py-1 text-[11px] font-medium transition-colors hover:opacity-80"
                       style={{
                         borderColor: "var(--border-strong)",
@@ -193,7 +204,8 @@ export function ToolTimeline({
                       View menu
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

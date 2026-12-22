@@ -385,3 +385,36 @@ def test_gemini_error_mapping_and_secret_redaction(caplog) -> None:
 
     e400 = _map_gemini_error(_FakeProviderError("bad arg", 400, "INVALID_ARGUMENT"), "m")
     assert e400.code == "LLM_INVALID_REQUEST" and e400.status_code == 502
+
+
+def test_agent_deduplicates_identical_search_calls_within_turn(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    tok = _eval_token(client, diet="veg", city="Bengaluru")
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+
+    mocked = _ScriptedLLM(
+        [
+            AgentModelTurn(
+                function_calls=[
+                    AgentFunctionCall(id="s1", name="search_restaurants", args={"city": "Bengaluru", "cuisine": "South Indian"}),
+                    AgentFunctionCall(id="s2", name="search_restaurants", args={"cuisine": "South Indian", "city": "Bengaluru"}),
+                ]
+            ),
+            AgentModelTurn(text="Here is **Chaat Hub** (`R001`)."),
+        ]
+    )
+    client.app.dependency_overrides[get_llm_provider] = lambda: mocked  # type: ignore[attr-defined]
+    try:
+        resp = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Find South Indian veg"},
+        )
+        events = _parse_sse(resp.text)
+        search_results = [d for n, d in events if n == "tool_result" and d["name"] == "search_restaurants"]
+        # Executed only ONCE despite identical duplicate call emitted by model!
+        assert len(search_results) == 1
+        assert search_results[0]["data"]["restaurants"][0]["display_name"]
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]

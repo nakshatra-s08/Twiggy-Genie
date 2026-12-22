@@ -134,6 +134,26 @@ def test_restaurant_search_filters_and_closed_exclusion(
     for r in filtered.json()["restaurants"]:
         assert r["eta_minutes"] <= 45
         assert r["matching_dish_count"] >= 1
+        assert r["min_prep_minutes"] is not None and r["travel_minutes"] is not None
+        assert r["eta_minutes"] == r["min_prep_minutes"] + r["travel_minutes"]
+        assert r["display_name"] and not r["display_name"].endswith(f" {int(r['id'][1:])}")
+
+    # Impossible max_eta_minutes returns honest zero results + fastest available warning
+    impossible = client.get(
+        "/api/restaurants",
+        params={"city": "Bengaluru", "max_eta_minutes": "5"},
+    )
+    assert impossible.status_code == 200
+    imp_body = impossible.json()
+    assert imp_body["total_found"] == 0
+    assert any("5-minute ETA limit" in w for w in imp_body["warnings"])
+
+    # Display name helper never strips unrelated numeric suffixes
+    from app.commerce.catalogue import format_restaurant_display_name
+
+    assert format_restaurant_display_name("Masala Kitchen 17", "R017") == "Masala Kitchen"
+    assert format_restaurant_display_name("Coastal Point 47", "R047") == "Coastal Point"
+    assert format_restaurant_display_name("Cafe 24", "R005") == "Cafe 24"
 
 
 def test_menu_retrieval_and_filters(client: TestClient, user_clean_db: Session) -> None:

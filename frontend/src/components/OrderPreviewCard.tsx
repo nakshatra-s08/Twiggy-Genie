@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock, MapPin, ShieldAlert, ShieldCheck } from "lucide-react";
 import type { ConfirmHighValueResponse, OrderPreviewView } from "../types";
+import { formatRestaurantDisplayName } from "../utils/format";
 
 export function OrderPreviewCard({
   preview,
@@ -64,10 +65,19 @@ export function OrderPreviewCard({
       </div>
 
       <div className="mt-2.5 text-xs" style={{ color: "var(--ink-secondary)" }}>
-        <div className="font-medium" style={{ color: "var(--ink)" }}>
-          {preview.restaurant.name}{" "}
-          <code style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-            ({preview.restaurant.id})
+        <div className="flex items-center gap-1.5 font-medium" style={{ color: "var(--ink)" }}>
+          <span>
+            {formatRestaurantDisplayName(
+              preview.restaurant.name,
+              preview.restaurant.id,
+              preview.restaurant.display_name
+            )}
+          </span>
+          <span className="text-[10px]" style={{ color: "var(--border-strong)" }} aria-hidden="true">
+            |
+          </span>
+          <code className="text-[10px]" style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
+            {preview.restaurant.id}
           </code>
         </div>
         <div className="mt-1 flex items-start gap-1">

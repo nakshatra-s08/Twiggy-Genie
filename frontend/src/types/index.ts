@@ -42,6 +42,7 @@ export interface AuthResponse {
 export interface RestaurantSummary {
   id: string;
   name: string;
+  display_name?: string | null;
   city: string;
   cuisine: string;
   description: string;
@@ -51,6 +52,8 @@ export interface RestaurantSummary {
   is_open: boolean;
   price_band: number;
   distance_km: string | null;
+  min_prep_minutes?: number | null;
+  travel_minutes?: number | null;
   eta_minutes: number | null;
   eta_is_approximate: boolean | null;
   eta_note: string | null;

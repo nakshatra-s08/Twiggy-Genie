@@ -8,6 +8,7 @@ import type {
 import { DietaryBadge } from "./DietaryBadge";
 import { OrderPreviewCard } from "./OrderPreviewCard";
 import { OrderTracker } from "./OrderTracker";
+import { formatRestaurantDisplayName } from "../utils/format";
 
 export function CartPanel({
   activeTab,
@@ -167,10 +168,17 @@ export function CartPanel({
                     className="mb-3 border-b pb-2.5"
                     style={{ borderColor: "var(--border)" }}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
                       <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-                        {cart.restaurant.name}
+                        {formatRestaurantDisplayName(
+                          cart.restaurant.name,
+                          cart.restaurant.id,
+                          cart.restaurant.display_name
+                        )}
                       </h3>
+                      <span className="text-[10px]" style={{ color: "var(--border-strong)" }} aria-hidden="true">
+                        |
+                      </span>
                       <code
                         className="text-[10px]"
                         style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}

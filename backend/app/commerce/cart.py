@@ -164,6 +164,8 @@ def build_cart_view(
         rest_summary = build_restaurant_summary(
             restaurant,
             distance_km=eta_est.distance_km if eta_est else None,
+            min_prep_minutes=max_prep,
+            travel_minutes=eta_est.travel_minutes if eta_est else None,
             eta_minutes=eta_est.eta_minutes if eta_est else None,
             eta_is_approximate=eta_est.is_approximate if eta_est else None,
         )

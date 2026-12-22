@@ -274,6 +274,7 @@ def stream_agent_turn(
     contents: list[Any] = list(build_genai_history(history_pairs))
 
     tool_events_log: list[dict[str, Any]] = []
+    search_cache: dict[str, Any] = {}
     mutated_or_previewed_this_turn = False
     final_text = ""
 
@@ -294,6 +295,29 @@ def stream_agent_turn(
                 safe_args = _sanitize_args(call.args)
                 label = TOOL_LABELS.get(call.name, f"Running {call.name}")
                 call_id = call.id or uuid.uuid4().hex[:12]
+
+                # Deduplicate identical search_restaurants calls within the same user turn.
+                dedup_key: str | None = None
+                if call.name == "search_restaurants":
+                    dedup_key = json.dumps(safe_args, sort_keys=True, default=str)
+                    cached_result = search_cache.get(dedup_key)
+                    if cached_result is not None:
+                        fn_responses.append(
+                            (
+                                call,
+                                {
+                                    "ok": cached_result.ok,
+                                    "cached_duplicate": True,
+                                    "note": "Identical search_restaurants call already executed in this turn; reusing result.",
+                                    **(
+                                        {"result": cached_result.data}
+                                        if cached_result.ok
+                                        else {"error": cached_result.error}
+                                    ),
+                                },
+                            )
+                        )
+                        continue
 
                 yield format_sse(
                     "tool_start",
@@ -321,6 +345,9 @@ def stream_agent_turn(
                         call.name == "place_order" and mutated_or_previewed_this_turn
                     ),
                 )
+
+                if dedup_key is not None:
+                    search_cache[dedup_key] = result
 
                 if call.name in {"add_to_cart", "preview_order"} and result.ok:
                     mutated_or_previewed_this_turn = True
