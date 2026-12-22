@@ -7,70 +7,87 @@
 }
 
 :root {
-  --bg: #faf9f6;
-  --bg-subtle: #f2f0eb;
-  --surface: #ffffff;
-  --surface-hover: #f7f5f1;
-  --border: #e5e1d8;
-  --border-strong: #d4cec2;
+  --bg: #f7f4ee;
+  --bg-subtle: #efe9df;
+  --surface: #fdfbf7;
+  --surface-hover: #f4efe6;
+  --border: rgba(31, 27, 22, 0.08);
+  --border-strong: rgba(31, 27, 22, 0.14);
 
-  --ink: #1a1816;
-  --ink-secondary: #59534b;
-  --ink-muted: #787168;
+  --ink: #1f1b16;
+  --ink-secondary: #5e554a;
+  --ink-muted: #6d6459;
 
-  --accent: #c2410c;
-  --accent-hover: #9a3412;
-  --accent-soft: #fff3eb;
-  --accent-ink: #ffffff;
+  --accent: #b83c0a;
+  --accent-hover: #963008;
+  --accent-soft: rgba(184, 60, 10, 0.08);
+  --accent-btn-bg: #b83c0a;
+  --accent-ink: #fdfbf7;
 
-  --success: #15803d;
-  --success-soft: #eefaf2;
-  --warning: #b45309;
-  --warning-soft: #fffbeb;
-  --warning-border: #f59e0b;
-  --danger: #b91c1c;
-  --danger-soft: #fef2f2;
+  --btn-primary-bg: #1f1b16;
+  --btn-primary-hover: #312b23;
+  --btn-primary-ink: #fdfbf7;
+
+  --success: #16a34a;
+  --success-soft: rgba(22, 163, 74, 0.09);
+  --warning: #a15207;
+  --warning-soft: rgba(180, 83, 9, 0.09);
+  --warning-border: rgba(180, 83, 9, 0.28);
+  --warning-btn-bg: #a15207;
+  --warning-btn-ink: #fdfbf7;
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.08);
   --jain: #0f766e;
-  --jain-soft: #f0fdfa;
+  --jain-soft: rgba(15, 118, 110, 0.09);
   --egg: #b45309;
 
-  --shadow-sm: 0 1px 2px rgba(26, 24, 22, 0.05);
-  --shadow-md: 0 6px 20px rgba(26, 24, 22, 0.08);
+  --shadow-sm: 0 1px 2px rgba(31, 27, 22, 0.05);
+  --shadow-md: 0 8px 24px rgba(31, 27, 22, 0.06);
+  --highlight-inset: none;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
 }
 
 html.dark {
-  --bg: #121110;
-  --bg-subtle: #181715;
-  --surface: #1e1c1a;
+  --bg: #161513;
+  --bg-subtle: #12110f;
+  --surface: #1c1a18;
   --surface-hover: #262421;
-  --border: #2e2b27;
-  --border-strong: #3f3b35;
+  --border: rgba(239, 233, 222, 0.08);
+  --border-strong: rgba(239, 233, 222, 0.14);
 
-  --ink: #f4f1ec;
-  --ink-secondary: #b8b0a5;
-  --ink-muted: #8a8278;
+  --ink: #efe9de;
+  --ink-secondary: #aaa398;
+  --ink-muted: #8a847a;
 
-  --accent: #ea580c;
-  --accent-hover: #f97316;
-  --accent-soft: #2c1a11;
-  --accent-ink: #ffffff;
+  --accent: #e06a34;
+  --accent-hover: #ec7c49;
+  --accent-soft: rgba(224, 106, 52, 0.12);
+  --accent-btn-bg: #c2410c;
+  --accent-ink: #fdfbf7;
 
-  --success: #4ade80;
-  --success-soft: #102418;
-  --warning: #fbbf24;
-  --warning-soft: #261e0f;
-  --warning-border: #d97706;
-  --danger: #f87171;
-  --danger-soft: #2a1414;
-  --jain: #2dd4bf;
-  --jain-soft: #0f2422;
-  --egg: #fbbf24;
+  --btn-primary-bg: #efe9de;
+  --btn-primary-hover: #e2dacb;
+  --btn-primary-ink: #12110f;
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --success: #4cc38a;
+  --success-soft: rgba(76, 195, 138, 0.12);
+  --warning: #e5a93b;
+  --warning-soft: rgba(229, 169, 59, 0.12);
+  --warning-border: rgba(229, 169, 59, 0.32);
+  --warning-btn-bg: #e5a93b;
+  --warning-btn-ink: #12110f;
+  --danger: #e5484d;
+  --danger-soft: rgba(229, 72, 77, 0.12);
+  --jain: #47b5a8;
+  --jain-soft: rgba(71, 181, 168, 0.12);
+  --egg: #e5a93b;
+
+  --shadow-sm: none;
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.36);
+  --highlight-inset: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 @layer base {
@@ -83,6 +100,16 @@ html.dark {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     overflow-x: hidden;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease);
   }
 
   button:focus-visible,
@@ -99,19 +126,21 @@ html.dark {
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes pulse-dot {
+.btn-press:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@keyframes typing-dot {
   0%, 80%, 100% {
-    opacity: 0.3;
-    transform: scale(0.85);
+    opacity: 0.25;
   }
   40% {
-    opacity: 1;
-    transform: scale(1);
+    opacity: 0.9;
   }
 }
 
 .typing-dot {
-  animation: pulse-dot 1.2s infinite ease-in-out;
+  animation: typing-dot 1.2s infinite var(--ease);
 }
 .typing-dot:nth-child(2) {
   animation-delay: 0.16s;
@@ -123,7 +152,7 @@ html.dark {
 @keyframes fade-up {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -132,10 +161,9 @@ html.dark {
 }
 
 .animate-fade-up {
-  animation: fade-up 0.2s ease-out both;
+  animation: fade-up 0.32s var(--ease) both;
 }
 
-/* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

@@ -8,10 +8,13 @@ is intentionally excluded so the agent cannot self-approve high-value orders.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -35,14 +38,23 @@ EXACT_TOOL_NAMES: tuple[str, ...] = (
 )
 
 TOOL_LABELS: dict[str, str] = {
-    "search_restaurants": "Searching restaurants",
-    "get_menu": "Retrieving menu",
-    "add_to_cart": "Adding dish to cart",
-    "view_cart": "Checking cart",
-    "preview_order": "Calculating checkout preview",
-    "place_order": "Placing order",
-    "track_order": "Tracking order",
-    "cancel_order": "Cancelling order",
+    "search_restaurants": "Finding restaurants",
+    "get_menu": "Checking the menu",
+    "add_to_cart": "Adding to your cart",
+    "view_cart": "Checking your cart",
+    "preview_order": "Preparing checkout",
+    "place_order": "Confirming your order",
+    "track_order": "Tracking your order",
+    "cancel_order": "Cancelling your order",
+}
+
+_STATUS_PHRASES: dict[str, str] = {
+    "PLACED": "Order placed",
+    "ACCEPTED": "Accepted by restaurant",
+    "PREPARING": "Being prepared",
+    "OUT_FOR_DELIVERY": "On the way",
+    "DELIVERED": "Delivered",
+    "CANCELLED": "Cancelled",
 }
 
 
@@ -196,8 +208,19 @@ def _to_decimal_or_none(value: Any, field: str) -> Decimal | None:
 
 
 def _sanitize_args(args: dict[str, Any]) -> dict[str, Any]:
-    """Strip any unexpected sensitive/identity keys from displayed tool trace args."""
-    forbidden = {"user_id", "token", "authorization", "password", "api_key"}
+    """Strip sensitive/internal keys (including confirmation tokens) from tool trace args."""
+    forbidden = {
+        "user_id",
+        "token",
+        "authorization",
+        "password",
+        "api_key",
+        "secret",
+        "jwt",
+        "bearer",
+        "confirmation_id",
+        "high_value_confirmation_id",
+    }
     return {k: v for k, v in args.items() if k.lower() not in forbidden}
 
 
@@ -210,21 +233,31 @@ def _summarize_result(name: str, data: dict[str, Any]) -> str:
         rname = rest.get("display_name") or rest.get("name", "restaurant")
         rid = rest.get("id")
         label = f"{rname} | {rid}" if rid else rname
-        return f"Loaded {data.get('total_dishes', 0)} eligible dishes from {label}"
+        count = data.get("total_dishes", 0)
+        return f"Found {count} eligible dish{'es' if count != 1 else ''} at {label}"
     if name in {"add_to_cart", "view_cart"}:
         items = data.get("items") or []
-        return f"Cart has {sum(i.get('quantity', 0) for i in items)} item(s) · ₹{data.get('total', 0)}"
+        qty = sum(i.get("quantity", 0) for i in items)
+        if qty == 0:
+            return "Your cart is empty"
+        total = Decimal(str(data.get("total", 0))).quantize(Decimal("0.01"))
+        if name == "add_to_cart":
+            return f"Updated your cart ({qty} item{'s' if qty != 1 else ''}) · ₹{total}"
+        return f"Your cart has {qty} item{'s' if qty != 1 else ''} · ₹{total}"
     if name == "preview_order":
+        total = Decimal(str(data.get("total", 0))).quantize(Decimal("0.01"))
         if data.get("requires_high_value_confirmation"):
-            return f"Preview ready · ₹{data.get('total')} (extra approval required > ₹2,000)"
-        return f"Preview ready · ₹{data.get('total')} · ETA ~{data.get('eta_minutes')} min"
+            return f"Checkout summary ready · ₹{total} (extra approval needed above ₹2,000)"
+        return f"Your checkout summary is ready · ₹{total} · ~{data.get('eta_minutes')} min"
     if name == "place_order":
-        return f"Order placed · ₹{data.get('total')} ({data.get('status')})"
+        total = Decimal(str(data.get("total", 0))).quantize(Decimal("0.01"))
+        return f"Order confirmed · ₹{total}"
     if name == "track_order":
-        return f"Order status: {data.get('status')}"
+        raw_status = str(data.get("status") or "").upper()
+        return _STATUS_PHRASES.get(raw_status, "Status updated")
     if name == "cancel_order":
         return "Order cancelled"
-    return "Completed"
+    return "Done"
 
 
 @dataclass
@@ -249,19 +282,21 @@ def execute_commerce_tool(
     args = dict(raw_args or {})
 
     if name not in EXACT_TOOL_NAMES:
+        logger.warning("Rejected unknown agent tool call: %s", name)
         return ToolExecutionResult(
             name=name,
             ok=False,
-            summary=f"Rejected unknown tool '{name}'",
-            error={"code": "UNKNOWN_TOOL", "message": f"Tool '{name}' is not available", "details": None},
+            summary="Could not complete that action",
+            error={"code": "UNKNOWN_TOOL", "message": "This action is not available", "details": None},
         )
 
     # Hard code-level defense: block same-turn autonomous place_order after preview/cart change.
     if name == "place_order" and same_turn_guard_blocked:
+        logger.info("Blocked autonomous same-turn place_order (user=%s)", user_id)
         return ToolExecutionResult(
             name=name,
             ok=False,
-            summary="Awaiting explicit user approval before placing order",
+            summary="Waiting for your confirmation",
             error={
                 "code": "EXPLICIT_CONFIRMATION_REQUIRED",
                 "message": (
@@ -373,6 +408,7 @@ def execute_commerce_tool(
             data=payload,
         )
     except CommerceError as err:
+        logger.info("Commerce tool %s rejected (%s): %s", name, err.code, err.message)
         return ToolExecutionResult(
             name=name,
             ok=False,
@@ -380,9 +416,10 @@ def execute_commerce_tool(
             error=err.to_payload(),
         )
     except (TypeError, ValueError) as err:
+        logger.info("Commerce tool %s validation error: %s", name, err)
         return ToolExecutionResult(
             name=name,
             ok=False,
-            summary=str(err),
+            summary="Please check the details and try again",
             error={"code": "VALIDATION_ERROR", "message": str(err), "details": None},
         )

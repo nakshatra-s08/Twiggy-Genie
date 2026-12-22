@@ -5,10 +5,10 @@ import type {
   OrderPreviewView,
   OrderView,
 } from "../types";
+import { formatINR, formatRestaurantDisplayName } from "../utils/format";
 import { DietaryBadge } from "./DietaryBadge";
 import { OrderPreviewCard } from "./OrderPreviewCard";
 import { OrderTracker } from "./OrderTracker";
-import { formatRestaurantDisplayName } from "../utils/format";
 
 export function CartPanel({
   activeTab,
@@ -58,12 +58,12 @@ export function CartPanel({
       style={{ backgroundColor: "var(--bg-subtle)", borderColor: "var(--border)" }}
     >
       <div
-        className="flex items-center justify-between border-b px-4 py-3"
+        className="flex h-14 shrink-0 items-center justify-between border-b px-4"
         style={{ borderColor: "var(--border)" }}
       >
         <div
-          className="grid flex-1 grid-cols-2 rounded-lg p-0.5"
-          style={{ backgroundColor: "var(--bg)" }}
+          className="grid flex-1 grid-cols-2 rounded-lg border p-1"
+          style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)" }}
           role="tablist"
         >
           <button
@@ -71,38 +71,42 @@ export function CartPanel({
             role="tab"
             aria-selected={activeTab === "cart"}
             onClick={() => onTabChange("cart")}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors"
+            className="inline-flex h-7 items-center justify-center gap-2 rounded-[4px] text-xs font-medium"
             style={{
               backgroundColor: activeTab === "cart" ? "var(--surface)" : "transparent",
               color: activeTab === "cart" ? "var(--ink)" : "var(--ink-muted)",
               boxShadow: activeTab === "cart" ? "var(--shadow-sm)" : "none",
             }}
           >
-            <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
-            Cart
-            {itemCount > 0 && (
-              <span
-                className="tabular-nums rounded-full px-1.5 text-[10px] font-semibold"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
-              >
-                {itemCount}
-              </span>
-            )}
+            <ShoppingBag className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            <span>Cart</span>
+            <span
+              className="tabular-nums font-mono text-xs"
+              style={{ color: activeTab === "cart" ? "var(--ink-secondary)" : "var(--ink-muted)" }}
+            >
+              ({itemCount})
+            </span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "orders"}
             onClick={() => onTabChange("orders")}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors"
+            className="inline-flex h-7 items-center justify-center gap-2 rounded-[4px] text-xs font-medium"
             style={{
               backgroundColor: activeTab === "orders" ? "var(--surface)" : "transparent",
               color: activeTab === "orders" ? "var(--ink)" : "var(--ink-muted)",
               boxShadow: activeTab === "orders" ? "var(--shadow-sm)" : "none",
             }}
           >
-            <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
-            Orders ({orders.length})
+            <Receipt className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            <span>Orders</span>
+            <span
+              className="tabular-nums font-mono text-xs"
+              style={{ color: activeTab === "orders" ? "var(--ink-secondary)" : "var(--ink-muted)" }}
+            >
+              ({orders.length})
+            </span>
           </button>
         </div>
         {onCloseMobile && (
@@ -110,10 +114,10 @@ export function CartPanel({
             type="button"
             onClick={onCloseMobile}
             aria-label="Close cart drawer"
-            className="ml-2 rounded-lg p-1.5 lg:hidden"
+            className="ml-2 rounded-lg p-2 lg:hidden"
             style={{ color: "var(--ink-secondary)" }}
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
         )}
       </div>
@@ -125,11 +129,11 @@ export function CartPanel({
             className="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
             style={{
               backgroundColor: "var(--danger-soft)",
-              borderColor: "var(--danger)",
+              borderColor: "var(--border)",
               color: "var(--danger)",
             }}
           >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
             <span>{cartError}</span>
           </div>
         )}
@@ -146,59 +150,68 @@ export function CartPanel({
             {!cart || cart.items.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center">
                 <div
-                  className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border"
+                  className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg border"
                   style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
                 >
-                  <ShoppingBag className="h-4 w-4" style={{ color: "var(--ink-muted)" }} aria-hidden="true" />
+                  <ShoppingBag
+                    className="h-4 w-4"
+                    strokeWidth={1.5}
+                    style={{ color: "var(--ink-muted)" }}
+                    aria-hidden="true"
+                  />
                 </div>
                 <p className="text-sm font-medium" style={{ color: "var(--ink)" }}>
                   Your cart is empty
                 </p>
-                <p className="mt-1 max-w-[220px] text-xs" style={{ color: "var(--ink-muted)" }}>
-                  Ask Genie to find dishes matching your diet, spice level, and budget.
+                <p className="mt-1 max-w-[224px] text-xs" style={{ color: "var(--ink-muted)" }}>
+                  Ask for dishes matching your diet, spice level, and budget
                 </p>
               </div>
             ) : (
               <div
-                className="rounded-xl border p-3.5"
+                className="rounded-xl border p-4"
                 style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
               >
                 {cart.restaurant && (
                   <div
-                    className="mb-3 border-b pb-2.5"
+                    className="mb-3 border-b pb-3"
                     style={{ borderColor: "var(--border)" }}
                   >
-                    <div className="flex items-center gap-1.5">
-                      <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-medium" style={{ color: "var(--ink)" }}>
                         {formatRestaurantDisplayName(
                           cart.restaurant.name,
                           cart.restaurant.id,
                           cart.restaurant.display_name
                         )}
                       </h3>
-                      <span className="text-[10px]" style={{ color: "var(--border-strong)" }} aria-hidden="true">
+                      <span
+                        className="text-xs"
+                        style={{ color: "var(--border-strong)" }}
+                        aria-hidden="true"
+                      >
                         |
                       </span>
                       <code
-                        className="text-[10px]"
+                        className="text-xs tabular-nums"
                         style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
                       >
                         {cart.restaurant.id}
                       </code>
                     </div>
-                    <p className="text-[11px]" style={{ color: "var(--ink-muted)" }}>
+                    <p className="mt-1 text-xs tabular-nums" style={{ color: "var(--ink-muted)" }}>
                       {cart.restaurant.cuisine} · {cart.restaurant.city}
                       {cart.eta_minutes ? ` · ETA ~${cart.eta_minutes}m` : ""}
                     </p>
                   </div>
                 )}
 
-                <ul className="space-y-3">
+                <ul className="space-y-4">
                   {cart.items.map((item) => (
-                    <li key={item.item_id} className="space-y-1.5">
+                    <li key={item.item_id} className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-2">
                             <DietaryBadge
                               vegType={item.veg_type}
                               jainFriendly={item.jain_friendly}
@@ -208,23 +221,23 @@ export function CartPanel({
                             </span>
                           </div>
                           <span
-                            className="tabular-nums text-[11px]"
+                            className="tabular-nums mt-1 block text-xs"
                             style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
                           >
-                            ₹{Number(item.unit_price).toFixed(0)} each
+                            {formatINR(item.unit_price)} each
                           </span>
                         </div>
                         <span
-                          className="tabular-nums shrink-0 text-xs font-semibold"
+                          className="tabular-nums shrink-0 text-xs font-medium"
                           style={{ fontFamily: "var(--font-mono)", color: "var(--ink)" }}
                         >
-                          ₹{Number(item.line_total).toFixed(2)}
+                          {formatINR(item.line_total)}
                         </span>
                       </div>
 
                       {!item.eligible && (
                         <p
-                          className="rounded px-2 py-1 text-[10px]"
+                          className="rounded-[6px] px-2 py-1 text-xs"
                           style={{ backgroundColor: "var(--danger-soft)", color: "var(--danger)" }}
                         >
                           {item.ineligibility_reasons.join("; ")}
@@ -233,8 +246,8 @@ export function CartPanel({
 
                       <div className="flex items-center justify-between">
                         <div
-                          className="inline-flex items-center rounded-lg border"
-                          style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}
+                          className="inline-flex h-8 items-center rounded-[6px] border"
+                          style={{ borderColor: "var(--border-strong)", backgroundColor: "var(--bg)" }}
                         >
                           <button
                             type="button"
@@ -245,13 +258,13 @@ export function CartPanel({
                                 ? onRemoveItem(item.item_id)
                                 : onUpdateQty(item.item_id, item.quantity - 1)
                             }
-                            className="p-1.5 disabled:opacity-50"
+                            className="flex h-full w-8 items-center justify-center disabled:opacity-40"
                             style={{ color: "var(--ink-secondary)" }}
                           >
-                            <Minus className="h-3 w-3" />
+                            <Minus className="h-3.5 w-3.5" strokeWidth={1.5} />
                           </button>
                           <span
-                            className="tabular-nums w-7 text-center text-xs font-semibold"
+                            className="tabular-nums w-7 text-center font-mono text-xs font-medium"
                             style={{ color: "var(--ink)" }}
                           >
                             {item.quantity}
@@ -261,10 +274,10 @@ export function CartPanel({
                             disabled={busy || item.quantity >= 50}
                             aria-label={`Increase quantity of ${item.dish_name}`}
                             onClick={() => onUpdateQty(item.item_id, item.quantity + 1)}
-                            className="p-1.5 disabled:opacity-50"
+                            className="flex h-full w-8 items-center justify-center disabled:opacity-40"
                             style={{ color: "var(--ink-secondary)" }}
                           >
-                            <Plus className="h-3 w-3" />
+                            <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
                           </button>
                         </div>
 
@@ -273,10 +286,10 @@ export function CartPanel({
                           disabled={busy}
                           aria-label={`Remove ${item.dish_name}`}
                           onClick={() => onRemoveItem(item.item_id)}
-                          className="rounded p-1.5 transition-colors hover:opacity-80 disabled:opacity-50"
+                          className="flex h-8 w-8 items-center justify-center rounded-[6px] hover:bg-[var(--surface-hover)] disabled:opacity-40"
                           style={{ color: "var(--ink-muted)" }}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" strokeWidth={1.5} />
                         </button>
                       </div>
                     </li>
@@ -284,14 +297,18 @@ export function CartPanel({
                 </ul>
 
                 {cart.warnings.length > 0 && (
-                  <div className="mt-3 space-y-1">
+                  <div className="mt-4 space-y-2">
                     {cart.warnings.map((w, idx) => (
                       <div
                         key={idx}
-                        className="flex items-start gap-1.5 rounded-lg px-2 py-1.5 text-[11px]"
+                        className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs"
                         style={{ backgroundColor: "var(--warning-soft)", color: "var(--warning)" }}
                       >
-                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                        <AlertTriangle
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
                         <span>{w}</span>
                       </div>
                     ))}
@@ -299,27 +316,23 @@ export function CartPanel({
                 )}
 
                 <div
-                  className="mt-3 space-y-1 border-t pt-2.5 text-xs"
+                  className="mt-4 space-y-2 border-t pt-3 text-xs"
                   style={{ borderColor: "var(--border)" }}
                 >
                   <div className="flex justify-between" style={{ color: "var(--ink-secondary)" }}>
                     <span>Subtotal</span>
-                    <span className="tabular-nums font-mono">
-                      ₹{Number(cart.subtotal).toFixed(2)}
-                    </span>
+                    <span className="tabular-nums font-mono">{formatINR(cart.subtotal)}</span>
                   </div>
                   <div className="flex justify-between" style={{ color: "var(--ink-secondary)" }}>
                     <span>Delivery fee</span>
-                    <span className="tabular-nums font-mono">
-                      ₹{Number(cart.delivery_fee).toFixed(2)}
-                    </span>
+                    <span className="tabular-nums font-mono">{formatINR(cart.delivery_fee)}</span>
                   </div>
                   <div
-                    className="flex justify-between pt-1 text-sm font-semibold"
+                    className="flex justify-between pt-1 text-sm font-medium"
                     style={{ color: "var(--ink)" }}
                   >
                     <span>Estimated total</span>
-                    <span className="tabular-nums font-mono">₹{Number(cart.total).toFixed(2)}</span>
+                    <span className="tabular-nums font-mono">{formatINR(cart.total)}</span>
                   </div>
                 </div>
 
@@ -328,10 +341,10 @@ export function CartPanel({
                     type="button"
                     disabled={busy}
                     onClick={onRequestPreview}
-                    className="mt-3 w-full rounded-lg px-3 py-2.5 text-xs font-semibold transition-opacity disabled:opacity-50"
-                    style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
+                    className="btn-press mt-4 h-10 w-full rounded-lg px-4 text-xs font-medium disabled:opacity-50"
+                    style={{ backgroundColor: "var(--accent-btn-bg)", color: "var(--accent-ink)" }}
                   >
-                    {busy ? "Validating cart…" : "Preview order & checkout"}
+                    {busy ? "Validating cart" : "Preview order & checkout"}
                   </button>
                 )}
               </div>

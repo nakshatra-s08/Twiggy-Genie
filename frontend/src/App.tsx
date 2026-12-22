@@ -8,18 +8,19 @@ import {
   SendHorizontal,
   Settings2,
   ShoppingBag,
-  Sparkles,
   Square,
   Sun,
   Trash2,
   X,
 } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
+import { BrandMark } from "./components/BrandMark";
 import { CartPanel } from "./components/CartPanel";
 import { MarkdownMessage } from "./components/MarkdownMessage";
 import { ProfileModal } from "./components/ProfileModal";
 import { ToolTimeline } from "./components/ToolTimeline";
 import { api, ApiError, streamAgentMessage } from "./services/api";
+import { getCustomerErrorMessage } from "./utils/customerCopy";
 import type {
   AuthResponse,
   CartView,
@@ -309,7 +310,7 @@ export default function App() {
             void refreshConversations(token);
           },
           onError: (err) => {
-            setChatError(`${err.code}: ${err.message}`);
+            setChatError(getCustomerErrorMessage(err.code, err.message));
           },
         },
         controller.signal,
@@ -362,7 +363,11 @@ export default function App() {
           }
         }
       } else {
-        setCartError(err instanceof ApiError ? err.message : "Failed to add dish.");
+        setCartError(
+          err instanceof ApiError
+            ? getCustomerErrorMessage(err.code, err.message)
+            : "Failed to add dish."
+        );
       }
     } finally {
       setCartBusy(false);
@@ -408,7 +413,11 @@ export default function App() {
       setPreview(p);
       setHighValueApproval(null);
     } catch (err) {
-      setCartError(err instanceof ApiError ? err.message : "Could not generate checkout preview.");
+      setCartError(
+        err instanceof ApiError
+          ? getCustomerErrorMessage(err.code, err.message)
+          : "Could not generate checkout preview."
+      );
     } finally {
       setCartBusy(false);
     }
@@ -427,7 +436,11 @@ export default function App() {
       );
       setHighValueApproval(approval);
     } catch (err) {
-      setCartError(err instanceof ApiError ? err.message : "High-value approval failed.");
+      setCartError(
+        err instanceof ApiError
+          ? getCustomerErrorMessage(err.code, err.message)
+          : "High-value approval failed."
+      );
     } finally {
       setCartBusy(false);
     }
@@ -450,7 +463,11 @@ export default function App() {
       setCart(updatedCart);
       setRightTab("orders");
     } catch (err) {
-      setCartError(err instanceof ApiError ? err.message : "Order placement failed.");
+      setCartError(
+        err instanceof ApiError
+          ? getCustomerErrorMessage(err.code, err.message)
+          : "Order placement failed."
+      );
     } finally {
       setCartBusy(false);
     }
@@ -488,8 +505,8 @@ export default function App() {
     return (
       <div className="flex h-full items-center justify-center" style={{ backgroundColor: "var(--bg)" }}>
         <div className="flex items-center gap-2 text-sm" style={{ color: "var(--ink-muted)" }}>
-          <Sparkles className="h-4 w-4 animate-pulse" style={{ color: "var(--accent)" }} />
-          Loading Twiggy Genie…
+          <BrandMark className="h-4 w-4" color="var(--ink-muted)" />
+          <span>Loading Twiggy Genie</span>
         </div>
       </div>
     );
@@ -506,20 +523,11 @@ export default function App() {
       className="flex h-full flex-col border-r"
       style={{ backgroundColor: "var(--bg-subtle)", borderColor: "var(--border)" }}
     >
-      <div className="flex items-center justify-between px-4 py-4">
-        <div className="flex items-center gap-2.5">
-          <div
-            className="flex h-8 w-8 items-center justify-center rounded-lg border"
-            style={{
-              backgroundColor: "var(--accent-soft)",
-              borderColor: "var(--border)",
-              color: "var(--accent)",
-            }}
-          >
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
-          </div>
+      <div className="flex h-14 shrink-0 items-center justify-between border-b px-4" style={{ borderColor: "var(--border)" }}>
+        <div className="flex items-center gap-2">
+          <BrandMark className="h-5 w-5" color="var(--accent)" />
           <span
-            className="text-lg font-medium tracking-tight"
+            className="text-lg font-medium leading-none"
             style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
           >
             Twiggy Genie
@@ -529,39 +537,40 @@ export default function App() {
           type="button"
           onClick={() => setMobileSidebarOpen(false)}
           aria-label="Close sidebar"
-          className="rounded-lg p-1.5 lg:hidden"
+          className="rounded-lg p-2 lg:hidden"
           style={{ color: "var(--ink-secondary)" }}
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4" strokeWidth={1.5} />
         </button>
       </div>
 
-      <div className="px-3">
+      <div className="px-4 pt-4">
         <button
           type="button"
           onClick={handleNewConversation}
-          className="flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors hover:opacity-90"
+          className="btn-press flex h-9 w-full items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium hover:bg-[var(--surface-hover)]"
           style={{
             backgroundColor: "var(--surface)",
             borderColor: "var(--border-strong)",
             color: "var(--ink)",
+            boxShadow: "var(--highlight-inset)",
           }}
         >
-          <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+          <MessageSquarePlus className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
           New conversation
         </button>
       </div>
 
-      <nav className="mt-4 flex-1 overflow-y-auto px-3" aria-label="Conversation history">
+      <nav className="mt-6 flex-1 overflow-y-auto px-4" aria-label="Conversation history">
         <div
-          className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-wider"
+          className="mb-2 px-2 text-xs font-medium"
           style={{ color: "var(--ink-muted)" }}
         >
           History
         </div>
         {conversations.length === 0 ? (
           <p className="px-2 py-2 text-xs" style={{ color: "var(--ink-muted)" }}>
-            No conversations yet.
+            No conversations yet
           </p>
         ) : (
           <ul className="space-y-1">
@@ -570,10 +579,11 @@ export default function App() {
               return (
                 <li
                   key={conv.id}
-                  className="group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors"
+                  className="group flex h-9 items-center gap-1 rounded-lg px-2"
                   style={{
-                    backgroundColor: active ? "var(--surface)" : "transparent",
+                    backgroundColor: active ? "var(--surface-hover)" : "transparent",
                     border: active ? "1px solid var(--border)" : "1px solid transparent",
+                    boxShadow: active ? "var(--highlight-inset)" : "none",
                   }}
                 >
                   <button
@@ -595,7 +605,7 @@ export default function App() {
                     className="rounded p-1 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
                     style={{ color: "var(--ink-muted)" }}
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                   </button>
                 </li>
               );
@@ -604,30 +614,30 @@ export default function App() {
         )}
       </nav>
 
-      <div className="space-y-2 border-t p-3" style={{ borderColor: "var(--border)" }}>
+      <div className="space-y-2 border-t p-4" style={{ borderColor: "var(--border)" }}>
         <button
           type="button"
           onClick={() => setShowProfileModal(true)}
-          className="flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors hover:opacity-90"
+          className="flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs hover:bg-[var(--surface-hover)]"
           style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
         >
           <div className="min-w-0">
             <p className="truncate font-medium" style={{ color: "var(--ink)" }}>
               {user.full_name}
             </p>
-            <p className="truncate text-[11px] capitalize" style={{ color: "var(--ink-muted)" }}>
+            <p className="truncate text-xs capitalize" style={{ color: "var(--ink-muted)" }}>
               {profile.diet} · {profile.city}
               {profile.allergens.length > 0 ? ` · No ${profile.allergens.join(", ")}` : ""}
             </p>
           </div>
-          <Settings2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
+          <Settings2 className="h-4 w-4 shrink-0" strokeWidth={1.5} style={{ color: "var(--ink-muted)" }} />
         </button>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-medium"
+            className="btn-press inline-flex h-8 flex-1 items-center justify-center gap-2 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)]"
             style={{
               borderColor: "var(--border)",
               color: "var(--ink-secondary)",
@@ -635,20 +645,24 @@ export default function App() {
             }}
             aria-label="Toggle color theme"
           >
-            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+            {theme === "light" ? (
+              <Moon className="h-3.5 w-3.5" strokeWidth={1.5} />
+            ) : (
+              <Sun className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
             {theme === "light" ? "Dark" : "Light"}
           </button>
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-medium"
+            className="btn-press inline-flex h-8 flex-1 items-center justify-center gap-2 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)]"
             style={{
               borderColor: "var(--border)",
               color: "var(--ink-secondary)",
               backgroundColor: "var(--surface)",
             }}
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-3.5 w-3.5" strokeWidth={1.5} />
             Sign out
           </button>
         </div>
@@ -659,7 +673,7 @@ export default function App() {
   return (
     <div className="flex h-screen overflow-hidden" style={{ backgroundColor: "var(--bg)" }}>
       {/* Desktop Left Sidebar */}
-      <div className="hidden w-[260px] shrink-0 lg:block">{sidebarContent}</div>
+      <div className="hidden w-64 shrink-0 lg:block">{sidebarContent}</div>
 
       {/* Mobile Left Drawer */}
       {mobileSidebarOpen && (
@@ -667,7 +681,7 @@ export default function App() {
           className="fixed inset-0 z-40 flex bg-black/45 lg:hidden"
           onClick={(e) => e.target === e.currentTarget && setMobileSidebarOpen(false)}
         >
-          <div className="w-[270px] max-w-[85vw]">{sidebarContent}</div>
+          <div className="w-64 max-w-[85vw]">{sidebarContent}</div>
         </div>
       )}
 
@@ -677,7 +691,7 @@ export default function App() {
           className="flex h-14 shrink-0 items-center justify-between border-b px-4"
           style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
@@ -685,13 +699,13 @@ export default function App() {
               className="rounded-lg p-2 lg:hidden"
               style={{ color: "var(--ink-secondary)" }}
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4 w-4" strokeWidth={1.5} />
             </button>
             <div>
-              <h1 className="text-sm font-semibold leading-tight" style={{ color: "var(--ink)" }}>
-                Genie Assistant
+              <h1 className="text-sm font-medium leading-tight" style={{ color: "var(--ink)" }}>
+                Order desk
               </h1>
-              <p className="text-[11px] capitalize" style={{ color: "var(--ink-muted)" }}>
+              <p className="text-xs capitalize tabular-nums" style={{ color: "var(--ink-muted)" }}>
                 {profile.diet} · {profile.city}
                 {profile.default_budget ? ` · Budget ₹${Number(profile.default_budget).toFixed(0)}` : ""}
               </p>
@@ -702,57 +716,50 @@ export default function App() {
             type="button"
             onClick={() => setMobileCartOpen(true)}
             aria-label="Open cart drawer"
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium lg:hidden"
+            className="btn-press inline-flex h-8 items-center gap-2 rounded-lg border px-3 text-xs font-medium lg:hidden"
             style={{ borderColor: "var(--border-strong)", color: "var(--ink)" }}
           >
-            <ShoppingBag className="h-3.5 w-3.5" />
-            Cart
+            <ShoppingBag className="h-4 w-4" strokeWidth={1.5} />
+            <span>Cart</span>
             {cartItemCount > 0 && (
               <span
-                className="tabular-nums rounded-full px-1.5 text-[10px] font-semibold"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
+                className="tabular-nums font-mono text-xs"
+                style={{ color: "var(--ink-muted)" }}
               >
-                {cartItemCount}
+                ({cartItemCount})
               </span>
             )}
           </button>
         </header>
 
         {/* Scrollable Message Thread */}
-        <div className="flex-1 overflow-y-auto px-4 py-6">
+        <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto max-w-3xl space-y-6">
             {messages.length === 0 && !streaming && (
               <div className="py-12 text-center animate-fade-up">
-                <div
-                  className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border"
-                  style={{
-                    backgroundColor: "var(--accent-soft)",
-                    borderColor: "var(--border)",
-                    color: "var(--accent)",
-                  }}
-                >
-                  <Sparkles className="h-6 w-6" aria-hidden="true" />
+                <div className="mb-4 flex justify-center">
+                  <BrandMark className="h-8 w-8" color="var(--accent)" />
                 </div>
                 <h2
-                  className="text-2xl font-medium tracking-tight"
+                  className="text-3xl font-normal"
                   style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
                 >
-                  What are you craving today, {user.full_name.split(" ")[0]}?
+                  Order by preference, budget, and time
                 </h2>
                 <p
                   className="mx-auto mt-2 max-w-md text-sm"
                   style={{ color: "var(--ink-secondary)" }}
                 >
-                  Every suggestion respects your dietary rules and excluded allergens, and orders never place without your explicit approval.
+                  Searches respect your dietary rules and excluded allergens. Nothing places until you approve the checkout preview.
                 </p>
 
-                <div className="mx-auto mt-6 grid max-w-xl gap-2.5 sm:grid-cols-2">
+                <div className="mx-auto mt-8 grid max-w-xl gap-2 sm:grid-cols-2">
                   {STARTER_PROMPTS.map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
                       onClick={() => void sendMessage(prompt)}
-                      className="rounded-xl border px-3.5 py-2.5 text-left text-xs font-medium transition-colors hover:opacity-85"
+                      className="btn-press rounded-xl border px-4 py-3 text-left text-xs font-normal hover:bg-[var(--surface-hover)]"
                       style={{
                         backgroundColor: "var(--surface)",
                         borderColor: "var(--border)",
@@ -781,17 +788,19 @@ export default function App() {
                     />
                   )}
                   <div
-                    className="rounded-2xl px-4 py-3 text-sm leading-relaxed"
+                    className="rounded-2xl border px-4 py-3 text-sm leading-relaxed"
                     style={
                       msg.role === "user"
                         ? {
-                            backgroundColor: "var(--accent)",
-                            color: "var(--accent-ink)",
+                            backgroundColor: "var(--surface-hover)",
+                            borderColor: "var(--border-strong)",
+                            color: "var(--ink)",
+                            boxShadow: "var(--highlight-inset)",
                           }
                         : {
                             backgroundColor: "var(--surface)",
                             color: "var(--ink)",
-                            border: "1px solid var(--border)",
+                            borderColor: "var(--border)",
                             boxShadow: "var(--shadow-sm)",
                           }
                     }
@@ -841,14 +850,14 @@ export default function App() {
             {chatError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                className="flex items-start gap-2 rounded-xl border px-4 py-3 text-xs"
                 style={{
                   backgroundColor: "var(--danger-soft)",
-                  borderColor: "var(--danger)",
+                  borderColor: "var(--border)",
                   color: "var(--danger)",
                 }}
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                 <span>{chatError}</span>
               </div>
             )}
@@ -859,7 +868,7 @@ export default function App() {
 
         {/* Composer */}
         <div
-          className="shrink-0 border-t px-4 py-3"
+          className="shrink-0 border-t px-6 py-3"
           style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
         >
           <form onSubmit={handleSubmit} className="mx-auto flex max-w-3xl items-center gap-2">
@@ -868,9 +877,9 @@ export default function App() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={streaming}
-              placeholder="Ask Genie for spicy veg under ₹300, Jain lunch, or checkout preview…"
+              placeholder="Ask for a dish, cuisine, or budget"
               aria-label="Message Twiggy Genie"
-              className="flex-1 rounded-xl border px-4 py-2.5 text-sm disabled:opacity-60"
+              className="h-10 flex-1 rounded-lg border px-4 text-sm disabled:opacity-60"
               style={{
                 backgroundColor: "var(--bg)",
                 borderColor: "var(--border-strong)",
@@ -882,14 +891,14 @@ export default function App() {
                 type="button"
                 onClick={() => abortRef.current?.abort()}
                 aria-label="Stop generating"
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border px-4 text-xs font-semibold"
+                className="btn-press inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-medium"
                 style={{
-                  borderColor: "var(--danger)",
+                  borderColor: "var(--border-strong)",
                   backgroundColor: "var(--danger-soft)",
                   color: "var(--danger)",
                 }}
               >
-                <Square className="h-3.5 w-3.5 fill-current" />
+                <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} />
                 Stop
               </button>
             ) : (
@@ -897,10 +906,13 @@ export default function App() {
                 type="submit"
                 disabled={!input.trim()}
                 aria-label="Send message"
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-opacity disabled:opacity-45"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
+                className="btn-press inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-medium disabled:opacity-40"
+                style={{
+                  backgroundColor: "var(--btn-primary-bg)",
+                  color: "var(--btn-primary-ink)",
+                }}
               >
-                <SendHorizontal className="h-4 w-4" />
+                <SendHorizontal className="h-4 w-4" strokeWidth={1.5} />
                 Send
               </button>
             )}
@@ -909,7 +921,7 @@ export default function App() {
       </main>
 
       {/* Desktop Right Cart Panel */}
-      <div className="hidden w-[360px] shrink-0 lg:block">
+      <div className="hidden w-[352px] shrink-0 lg:block">
         <CartPanel
           activeTab={rightTab}
           onTabChange={setRightTab}

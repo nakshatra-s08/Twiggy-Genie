@@ -293,7 +293,7 @@ def stream_agent_turn(
             fn_responses: list[tuple[AgentFunctionCall, dict[str, Any]]] = []
             for call in turn.function_calls:
                 safe_args = _sanitize_args(call.args)
-                label = TOOL_LABELS.get(call.name, f"Running {call.name}")
+                label = TOOL_LABELS.get(call.name, "Working on your request")
                 call_id = call.id or uuid.uuid4().hex[:12]
 
                 # Deduplicate identical search_restaurants calls within the same user turn.

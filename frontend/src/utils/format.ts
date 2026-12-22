@@ -21,3 +21,13 @@ export function formatRestaurantDisplayName(
   const cleaned = name.replace(suffixRe, "").trim();
   return cleaned || name;
 }
+
+/** Format an INR amount consistently across cards, cart, preview, and orders. */
+export function formatINR(value: number | string | null | undefined): string {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num)) return "₹0.00";
+  return `₹${num.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}

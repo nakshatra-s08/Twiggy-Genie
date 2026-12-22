@@ -194,6 +194,13 @@ def test_agent_sse_search_add_preview_duplicate_and_same_turn_guard(
         assert "DIET_VIOLATION" in error_codes
         assert "EXPLICIT_CONFIRMATION_REQUIRED" in error_codes
 
+        # Verify confirmation tokens are never leaked inside tool trace args
+        for ev_name, ev_data in events:
+            if ev_name in {"tool_start", "tool_result", "tool_error"}:
+                args = ev_data.get("args") or {}
+                assert "confirmation_id" not in args
+                assert "high_value_confirmation_id" not in args
+
         # Verify 0 orders placed in DB
         assert user_clean_db.scalars(select(Order)).all() == []
 

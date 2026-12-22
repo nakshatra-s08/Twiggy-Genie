@@ -16,9 +16,9 @@ export function DietaryBadge({
   const label = vegType === "veg" ? "Veg" : vegType === "egg" ? "Egg" : "Non-veg";
 
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex shrink-0 items-center gap-1">
       <span
-        className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border"
+        className="inline-flex h-4 w-4 items-center justify-center rounded-[4px] border"
         style={{ borderColor: color }}
         title={label}
         aria-label={label}
@@ -27,7 +27,7 @@ export function DietaryBadge({
       </span>
       {jainFriendly && (
         <span
-          className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide"
+          className="rounded-[4px] px-1.5 py-0.5 text-xs font-medium"
           style={{ backgroundColor: "var(--jain-soft)", color: "var(--jain)" }}
         >
           Jain

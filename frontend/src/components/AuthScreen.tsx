@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
-import { Sparkles, AlertCircle, ShieldCheck } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { api, ApiError } from "../services/api";
 import type { AuthResponse, DietType } from "../types";
+import { BrandMark } from "./BrandMark";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const ALLERGENS = ["peanut", "dairy", "gluten", "soy", "tree_nut", "egg", "shellfish"];
@@ -67,24 +68,17 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
     >
       <div className="w-full max-w-md animate-fade-up">
         <div className="mb-8 text-center">
-          <div
-            className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-xl border"
-            style={{
-              backgroundColor: "var(--accent-soft)",
-              borderColor: "var(--border)",
-              color: "var(--accent)",
-            }}
-          >
-            <Sparkles className="h-5 w-5" aria-hidden="true" />
+          <div className="mb-3 flex justify-center">
+            <BrandMark className="h-7 w-7" color="var(--accent)" />
           </div>
           <h1
-            className="text-3xl font-medium tracking-tight"
+            className="text-3xl font-normal"
             style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
           >
             Twiggy Genie
           </h1>
-          <p className="mt-1.5 text-sm" style={{ color: "var(--ink-secondary)" }}>
-            Conversational food ordering with verified dietary & checkout guardrails.
+          <p className="mt-2 text-sm" style={{ color: "var(--ink-secondary)" }}>
+            Order food with dietary, allergen, and checkout checks enforced server-side
           </p>
         </div>
 
@@ -306,7 +300,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                   <span className="mb-1.5 block text-xs font-medium" style={{ color: "var(--ink-secondary)" }}>
                     Allergens to exclude
                   </span>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {ALLERGENS.map((a) => {
                       const active = allergens.includes(a);
                       return (
@@ -314,10 +308,10 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                           key={a}
                           type="button"
                           onClick={() => toggleAllergen(a)}
-                          className="rounded-full border px-2.5 py-1 text-xs capitalize transition-colors"
+                          className="rounded-[6px] border px-3 py-1 text-xs capitalize"
                           style={{
                             backgroundColor: active ? "var(--danger-soft)" : "var(--bg)",
-                            borderColor: active ? "var(--danger)" : "var(--border)",
+                            borderColor: active ? "var(--border-strong)" : "var(--border)",
                             color: active ? "var(--danger)" : "var(--ink-secondary)",
                           }}
                         >
@@ -358,24 +352,23 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-opacity disabled:opacity-60"
-              style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
+              className="btn-press h-10 w-full rounded-lg px-4 text-sm font-medium disabled:opacity-50"
+              style={{ backgroundColor: "var(--btn-primary-bg)", color: "var(--btn-primary-ink)" }}
             >
               {loading
-                ? "Please wait…"
+                ? "Please wait"
                 : mode === "login"
-                  ? "Sign in to Genie"
-                  : "Create account & start ordering"}
+                  ? "Sign in"
+                  : "Create account"}
             </button>
           </form>
         </div>
 
         <p
-          className="mt-4 flex items-center justify-center gap-1.5 text-xs"
+          className="mt-4 text-center text-xs"
           style={{ color: "var(--ink-muted)" }}
         >
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          Dietary, allergen, and checkout approvals enforced server-side.
+          Every order requires an explicit preview confirmation
         </p>
       </div>
     </div>

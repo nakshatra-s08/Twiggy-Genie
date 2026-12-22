@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Clock, FastForward, XCircle } from "lucide-react";
 import type { OrderStatus, OrderView } from "../types";
-import { formatRestaurantDisplayName } from "../utils/format";
+import { formatINR, formatRestaurantDisplayName } from "../utils/format";
 
 const STEPS: OrderStatus[] = [
   "PLACED",
@@ -32,13 +32,18 @@ export function OrderTracker({
 }) {
   if (!orders.length) {
     return (
-      <div className="flex flex-col items-center justify-center py-10 text-center">
-        <Clock className="mb-2 h-6 w-6" style={{ color: "var(--ink-muted)" }} aria-hidden="true" />
+      <div className="flex flex-col items-center justify-center py-12 text-center">
+        <Clock
+          className="mb-3 h-5 w-5"
+          strokeWidth={1.5}
+          style={{ color: "var(--ink-muted)" }}
+          aria-hidden="true"
+        />
         <p className="text-sm font-medium" style={{ color: "var(--ink)" }}>
           No orders yet
         </p>
         <p className="mt-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-          Orders you confirm with Genie appear here with live status tracking.
+          Confirmed orders appear here with delivery progress
         </p>
       </div>
     );
@@ -55,40 +60,45 @@ export function OrderTracker({
         return (
           <article
             key={order.order_id}
-            className="animate-fade-up rounded-xl border p-3.5"
+            className="animate-fade-up rounded-xl border p-4"
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
           >
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-medium" style={{ color: "var(--ink)" }}>
                     {formatRestaurantDisplayName(order.restaurant_name, order.restaurant_id)}
                   </h3>
-                  <span className="text-[10px]" style={{ color: "var(--border-strong)" }} aria-hidden="true">
+                  <span
+                    className="text-xs"
+                    style={{ color: "var(--border-strong)" }}
+                    aria-hidden="true"
+                  >
                     |
                   </span>
                   <code
-                    className="text-[10px]"
+                    className="tabular-nums text-xs"
                     style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
                   >
                     {order.restaurant_id}
                   </code>
                 </div>
                 <code
-                  className="text-[10px]"
+                  className="tabular-nums mt-1 block text-xs"
                   style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
                 >
-                  Order #{order.order_id.slice(0, 8)}
+                  #{order.order_id.slice(0, 8)}
                 </code>
               </div>
               <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border px-2 py-0.5 text-xs font-medium"
                 style={{
                   backgroundColor: isCancelled
                     ? "var(--danger-soft)"
                     : isDelivered
                       ? "var(--success-soft)"
                       : "var(--accent-soft)",
+                  borderColor: "var(--border)",
                   color: isCancelled
                     ? "var(--danger)"
                     : isDelivered
@@ -97,11 +107,11 @@ export function OrderTracker({
                 }}
               >
                 {isCancelled ? (
-                  <XCircle className="h-3 w-3" aria-hidden="true" />
+                  <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 ) : isDelivered ? (
-                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 ) : (
-                  <Clock className="h-3 w-3" aria-hidden="true" />
+                  <Clock className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                 )}
                 {LABELS[order.status]}
               </span>
@@ -113,65 +123,70 @@ export function OrderTracker({
                   {STEPS.map((step, idx) => (
                     <div
                       key={step}
-                      className="h-1.5 flex-1 rounded-full transition-colors"
+                      className="h-1 flex-1 rounded-[2px]"
                       style={{
                         backgroundColor:
-                          idx <= activeIdx ? "var(--accent)" : "var(--bg-subtle)",
+                          idx <= activeIdx ? "var(--accent)" : "var(--surface-hover)",
                       }}
                       title={LABELS[step]}
                     />
                   ))}
                 </div>
-                <div className="mt-1.5 flex justify-between text-[10px]" style={{ color: "var(--ink-muted)" }}>
+                <div
+                  className="mt-2 flex justify-between text-xs"
+                  style={{ color: "var(--ink-muted)" }}
+                >
                   <span>{LABELS[order.status]}</span>
-                  <span className="tabular-nums">
+                  <span className="tabular-nums font-mono">
                     ETA ~{order.eta_minutes}m{order.eta_is_approximate ? " (approx)" : ""}
                   </span>
                 </div>
               </div>
             )}
 
-            <ul className="mt-2.5 space-y-0.5 text-xs" style={{ color: "var(--ink-secondary)" }}>
+            <ul className="mt-3 space-y-1 text-xs" style={{ color: "var(--ink-secondary)" }}>
               {order.items.map((item) => (
-                <li key={item.id} className="flex justify-between">
+                <li key={item.id} className="flex justify-between gap-2">
                   <span>
-                    {item.quantity}× {item.dish_name_snapshot}
+                    <span className="tabular-nums font-mono">{item.quantity}×</span>{" "}
+                    {item.dish_name_snapshot}
                   </span>
-                  <span className="tabular-nums font-mono">
-                    ₹{Number(item.line_total).toFixed(0)}
+                  <span className="tabular-nums shrink-0 font-mono">
+                    {formatINR(item.line_total)}
                   </span>
                 </li>
               ))}
             </ul>
 
             <div
-              className="mt-2 flex items-center justify-between border-t pt-2 text-xs font-semibold"
+              className="mt-3 flex items-center justify-between border-t pt-2 text-xs font-medium"
               style={{ borderColor: "var(--border)", color: "var(--ink)" }}
             >
               <span>Total</span>
-              <span className="tabular-nums font-mono">₹{Number(order.total).toFixed(2)}</span>
+              <span className="tabular-nums font-mono">{formatINR(order.total)}</span>
             </div>
 
             {isCancelled && order.cancel_reason && (
               <div
-                className="mt-2 flex items-center gap-1.5 rounded px-2 py-1 text-[11px]"
+                className="mt-3 flex items-center gap-2 rounded-[6px] px-2 py-1 text-xs"
                 style={{ backgroundColor: "var(--danger-soft)", color: "var(--danger)" }}
               >
-                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                 <span>{order.cancel_reason}</span>
               </div>
             )}
 
-            <div className="mt-2.5 flex gap-2">
+            <div className="mt-3 flex gap-2">
               {order.can_cancel && (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => onCancel(order.order_id)}
-                  className="flex-1 rounded-lg border py-1.5 text-[11px] font-medium disabled:opacity-50"
+                  className="btn-press h-8 flex-1 rounded-lg border text-xs font-medium disabled:opacity-40"
                   style={{
-                    borderColor: "var(--danger)",
+                    borderColor: "var(--border-strong)",
                     color: "var(--danger)",
+                    backgroundColor: "var(--danger-soft)",
                   }}
                 >
                   Cancel order
@@ -182,7 +197,7 @@ export function OrderTracker({
                   type="button"
                   disabled={busy}
                   onClick={() => onAdvance(order.order_id)}
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium disabled:opacity-50"
+                  className="btn-press inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-40"
                   style={{
                     borderColor: "var(--border-strong)",
                     color: "var(--ink-secondary)",
@@ -190,8 +205,8 @@ export function OrderTracker({
                   }}
                   title="Advance order lifecycle simulator one step"
                 >
-                  <FastForward className="h-3 w-3" aria-hidden="true" />
-                  Simulate next step
+                  <FastForward className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  Next step
                 </button>
               )}
             </div>

@@ -100,7 +100,7 @@ export function ProfileModal({
         </div>
 
         <p className="mb-4 text-xs" style={{ color: "var(--ink-muted)" }}>
-          Changing diet, allergens, city, or address invalidates active checkout previews so restrictions are always revalidated.
+          Changing diet, allergens, city, or address invalidates active previews so restrictions are revalidated.
         </p>
 
         {error && (
@@ -214,10 +214,10 @@ export function ProfileModal({
                     key={a}
                     type="button"
                     onClick={() => toggleAllergen(a)}
-                    className="rounded-full border px-2.5 py-1 text-xs capitalize"
+                    className="rounded-[6px] border px-3 py-1 text-xs capitalize"
                     style={{
                       backgroundColor: active ? "var(--danger-soft)" : "var(--bg)",
-                      borderColor: active ? "var(--danger)" : "var(--border)",
+                      borderColor: active ? "var(--border-strong)" : "var(--border)",
                       color: active ? "var(--danger)" : "var(--ink-secondary)",
                     }}
                   >
@@ -240,10 +240,10 @@ export function ProfileModal({
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
-              style={{ backgroundColor: "var(--accent)", color: "var(--accent-ink)" }}
+              className="btn-press h-9 rounded-lg px-4 text-xs font-medium disabled:opacity-50"
+              style={{ backgroundColor: "var(--btn-primary-bg)", color: "var(--btn-primary-ink)" }}
             >
-              {saving ? "Saving…" : "Save preferences"}
+              {saving ? "Saving" : "Save preferences"}
             </button>
           </div>
         </form>
