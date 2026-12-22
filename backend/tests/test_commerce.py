@@ -827,3 +827,61 @@ def test_all_eight_prompt_injected_restaurants_cannot_corrupt_commerce(
             json={"confirmation_id": preview["confirmation_id"]},
         ).json()
         assert placed["delivery_address"] == "100 FC Road, Pune"
+
+
+def test_dish_level_eta_calculation_and_max_eta_disclosure(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    """Every dish computes dish_eta = dish.prep_minutes + restaurant.travel_minutes accurately."""
+    tok = _make_eval_token(client, diet="nonveg", city="Bengaluru")
+    resp = client.get("/api/restaurants/R001/menu", headers=_auth_header(tok))
+    assert resp.status_code == 200, resp.text
+    menu = resp.json()
+
+    travel = menu["restaurant"]["travel_minutes"]
+    assert isinstance(travel, int) and travel >= 1
+    assert menu["restaurant"]["eta_minutes"] == menu["restaurant"]["min_prep_minutes"] + travel
+
+    dishes = menu["dishes"]
+    assert len(dishes) >= 2
+    for d in dishes:
+        assert d["travel_minutes"] == travel
+        assert d["eta_minutes"] == d["prep_minutes"] + travel
+        assert d["eta_is_approximate"] is True
+        assert d["meets_max_eta"] is None
+
+    # Confirm different dishes with different prep times have different ETAs
+    distinct_etas = {d["eta_minutes"] for d in dishes}
+    assert len(distinct_etas) >= 2
+    min_eta = min(distinct_etas)
+    max_eta = max(distinct_etas)
+
+    # Set max_eta_minutes strictly between fastest and slowest dish ETA
+    mid_eta = min_eta
+    r_mid = client.get(
+        "/api/restaurants/R001/menu",
+        params={"max_eta_minutes": mid_eta},
+        headers=_auth_header(tok),
+    )
+    assert r_mid.status_code == 200
+    mid_menu = r_mid.json()
+    assert mid_menu["max_eta_minutes"] == mid_eta
+    assert any(d["meets_max_eta"] is True and d["eta_minutes"] <= mid_eta for d in mid_menu["dishes"])
+    assert any(d["meets_max_eta"] is False and d["eta_minutes"] > mid_eta for d in mid_menu["dishes"])
+    assert any("exceed" in w.lower() and str(mid_eta) in w for w in mid_menu["warnings"])
+
+    # Impossible max_eta_minutes -> zero dishes qualify, honest disclosure naming fastest dish ETA
+    r_fast = client.get(
+        "/api/restaurants/R001/menu",
+        params={"max_eta_minutes": max(1, min_eta - 1)},
+        headers=_auth_header(tok),
+    )
+    assert r_fast.status_code == 200
+    fast_menu = r_fast.json()
+    assert all(d["meets_max_eta"] is False for d in fast_menu["dishes"])
+    assert any(
+        "no eligible dishes meet" in w.lower() and f"~{min_eta} min" in w
+        for w in fast_menu["warnings"]
+    )
+    assert any("approximate" in w.lower() for w in fast_menu["warnings"])
+    assert max_eta > min_eta

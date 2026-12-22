@@ -285,9 +285,9 @@ export function ToolTimeline({
                               title={r.eta_note || undefined}
                             >
                               <Clock className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                              ~{r.eta_minutes} min
+                              from ~{r.eta_minutes} min
                               {r.min_prep_minutes != null && r.travel_minutes != null
-                                ? ` (${r.min_prep_minutes}m prep + ${r.travel_minutes}m travel)`
+                                ? ` (${r.min_prep_minutes}m min prep + ${r.travel_minutes}m travel)`
                                 : r.eta_is_approximate
                                   ? " (approx)"
                                   : ""}
@@ -362,13 +362,30 @@ export function ToolTimeline({
                           <Flame className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                           {d.spice_level}/5
                         </span>
-                        <span className="tabular-nums">{d.prep_minutes}m prep</span>
+                        <span
+                          className="tabular-nums inline-flex items-center gap-1"
+                          title={d.eta_note || undefined}
+                        >
+                          <Clock className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                          {d.eta_minutes != null && d.travel_minutes != null
+                            ? `~${d.eta_minutes}m ETA (${d.prep_minutes}m prep + ${d.travel_minutes}m travel)`
+                            : `${d.prep_minutes}m prep`}
+                        </span>
                         {d.allergens.length > 0 && (
                           <span className="capitalize">
                             Contains: {d.allergens.join(", ").replace(/_/g, " ")}
                           </span>
                         )}
                       </div>
+                      {d.meets_max_eta === false && (
+                        <div
+                          className="mt-2 inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-xs"
+                          style={{ backgroundColor: "var(--warning-soft)", color: "var(--warning)" }}
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                          Exceeds requested delivery window
+                        </div>
+                      )}
                     </div>
                     {d.eligible ? (
                       <button

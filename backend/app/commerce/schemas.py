@@ -60,6 +60,17 @@ class DishSummary(BaseModel):
     allergens: list[str]
     price: Decimal
     prep_minutes: int
+    travel_minutes: int | None = None
+    eta_minutes: int | None = Field(
+        default=None,
+        description="Dish-specific ETA = dish.prep_minutes + restaurant.travel_minutes.",
+    )
+    eta_is_approximate: bool | None = None
+    eta_note: str | None = None
+    meets_max_eta: bool | None = Field(
+        default=None,
+        description="Whether this dish's ETA satisfies the requested max_eta_minutes, when supplied.",
+    )
     rating: Decimal
     eligible: bool = True
     ineligibility_reasons: list[str] = Field(default_factory=list)
@@ -78,6 +89,7 @@ class MenuResult(BaseModel):
     restaurant: RestaurantSummary
     total_dishes: int
     filtered_out_count: int
+    max_eta_minutes: int | None = None
     dishes: list[DishSummary]
     warnings: list[str] = Field(default_factory=list)
 

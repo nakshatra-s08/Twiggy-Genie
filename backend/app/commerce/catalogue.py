@@ -253,10 +253,11 @@ def get_menu(
     min_rating: Decimal | None = None,
     min_spice: int | None = None,
     max_spice: int | None = None,
+    max_eta_minutes: int | None = None,
     query: str | None = None,
     include_ineligible: bool = False,
 ) -> MenuResult:
-    """Retrieve a restaurant's menu preserving original dish IDs and enforcing eligibility."""
+    """Retrieve a restaurant's menu preserving original dish IDs and dish-specific ETAs."""
     rid = restaurant_id.strip()
     restaurant = session.get(Restaurant, rid)
     if restaurant is None:
@@ -287,8 +288,24 @@ def get_menu(
         stmt = stmt.where(Dish.name.ilike(f"%{query.strip()}%"))
 
     all_dishes = list(session.scalars(stmt).all())
+
+    # Compute restaurant travel time once so every dish gets exact dish_eta = prep + travel.
+    travel_est = estimate_delivery(
+        restaurant=restaurant,
+        prep_minutes=0,
+        settings=settings,
+        profile=profile,
+        fallback_city=restaurant.city,
+    )
+    travel_minutes = travel_est.travel_minutes if travel_est is not None else None
+    eta_is_approx = travel_est.is_approximate if travel_est is not None else None
+    dish_eta_note = format_eta_note(eta_is_approx)
+
     menu_items: list[DishSummary] = []
     filtered_out = 0
+    eligible_dish_etas: list[int] = []
+    dishes_meeting_eta = 0
+    dishes_exceeding_eta = 0
 
     for dish in all_dishes:
         elig = check_dish_eligibility(
@@ -299,6 +316,18 @@ def get_menu(
         if not elig.eligible and not include_ineligible:
             filtered_out += 1
             continue
+
+        dish_eta = (int(dish.prep_minutes) + travel_minutes) if travel_minutes is not None else None
+        meets_eta: bool | None = None
+        if max_eta_minutes is not None and dish_eta is not None:
+            meets_eta = dish_eta <= max_eta_minutes
+        if elig.eligible and dish_eta is not None:
+            eligible_dish_etas.append(dish_eta)
+            if meets_eta is True:
+                dishes_meeting_eta += 1
+            elif meets_eta is False:
+                dishes_exceeding_eta += 1
+
         menu_items.append(
             DishSummary(
                 id=dish.id,
@@ -310,6 +339,11 @@ def get_menu(
                 allergens=list(dish.allergens or []),
                 price=Decimal(str(dish.price)).quantize(Decimal("0.01")),
                 prep_minutes=dish.prep_minutes,
+                travel_minutes=travel_minutes,
+                eta_minutes=dish_eta,
+                eta_is_approximate=eta_is_approx,
+                eta_note=dish_eta_note,
+                meets_max_eta=meets_eta,
                 rating=Decimal(str(dish.rating)).quantize(Decimal("0.1")),
                 eligible=elig.eligible,
                 ineligibility_reasons=elig.reasons,
@@ -317,20 +351,26 @@ def get_menu(
         )
 
     prep_ref = min((d.prep_minutes for d in all_dishes), default=15)
-    eta_est = estimate_delivery(
-        restaurant=restaurant,
-        prep_minutes=prep_ref,
-        settings=settings,
-        profile=profile,
-        fallback_city=restaurant.city,
-    )
+    min_restaurant_eta = (prep_ref + travel_minutes) if travel_minutes is not None else None
 
     warnings: list[str] = []
     if not is_restaurant_open(restaurant):
         warnings.append(
             f"Restaurant '{restaurant.name}' ({restaurant.id}) is currently closed and cannot accept orders."
         )
-    if eta_est is not None and eta_est.is_approximate:
+    if max_eta_minutes is not None and eligible_dish_etas:
+        fastest_dish_eta = min(eligible_dish_etas)
+        if dishes_meeting_eta == 0:
+            warnings.append(
+                f"No eligible dishes meet the {max_eta_minutes}-minute ETA limit; "
+                f"fastest available dish ETA is ~{fastest_dish_eta} min (prep + travel)."
+            )
+        elif dishes_exceeding_eta > 0:
+            warnings.append(
+                f"{dishes_exceeding_eta} eligible dish(es) exceed the {max_eta_minutes}-minute ETA limit "
+                f"and are clearly marked as slower alternatives."
+            )
+    if eta_is_approx:
         warnings.append(
             "Delivery ETA is approximate using city-centre fallback coordinates; not guaranteed."
         )
@@ -338,15 +378,16 @@ def get_menu(
     return MenuResult(
         restaurant=build_restaurant_summary(
             restaurant,
-            distance_km=eta_est.distance_km if eta_est else None,
+            distance_km=travel_est.distance_km if travel_est else None,
             min_prep_minutes=prep_ref,
-            travel_minutes=eta_est.travel_minutes if eta_est else None,
-            eta_minutes=eta_est.eta_minutes if eta_est else None,
-            eta_is_approximate=eta_est.is_approximate if eta_est else None,
+            travel_minutes=travel_minutes,
+            eta_minutes=min_restaurant_eta,
+            eta_is_approximate=eta_is_approx,
             matching_dish_count=sum(1 for m in menu_items if m.eligible),
         ),
         total_dishes=len(menu_items),
         filtered_out_count=filtered_out,
+        max_eta_minutes=max_eta_minutes,
         dishes=menu_items,
         warnings=warnings,
     )

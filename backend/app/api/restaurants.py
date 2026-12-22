@@ -72,6 +72,7 @@ def read_restaurant_menu(
     min_rating: Decimal | None = Query(default=None, ge=0, le=5),
     min_spice: int | None = Query(default=None, ge=0, le=5),
     max_spice: int | None = Query(default=None, ge=0, le=5),
+    max_eta_minutes: int | None = Query(default=None, gt=0),
     query: str | None = Query(default=None),
     include_ineligible: bool = Query(default=False),
     current_user: User | None = Depends(get_optional_current_user),
@@ -90,6 +91,7 @@ def read_restaurant_menu(
         min_rating=min_rating,
         min_spice=min_spice,
         max_spice=max_spice,
+        max_eta_minutes=max_eta_minutes,
         query=query,
         include_ineligible=include_ineligible,
     )

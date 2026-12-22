@@ -70,6 +70,11 @@ export interface DishSummary {
   allergens: string[];
   price: string;
   prep_minutes: number;
+  travel_minutes?: number | null;
+  eta_minutes?: number | null;
+  eta_is_approximate?: boolean | null;
+  eta_note?: string | null;
+  meets_max_eta?: boolean | null;
   rating: string;
   eligible: boolean;
   ineligibility_reasons: string[];

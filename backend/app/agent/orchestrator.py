@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Generator
 from typing import Any
 
+from google.genai import types
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -33,25 +34,6 @@ from app.database.models import Conversation, ConversationMessage, UserProfile, 
 def format_sse(event: str, payload: dict[str, Any]) -> str:
     """Serialize one Server-Sent Event frame."""
     return f"event: {event}\ndata: {json.dumps(payload, default=str)}\n\n"
-
-
-def _chunk_text(text: str, chunk_size: int = 28) -> list[str]:
-    """Split assistant message into smooth readable deltas without splitting words harshly."""
-    if not text:
-        return []
-    words = text.split(" ")
-    chunks: list[str] = []
-    current = ""
-    for i, word in enumerate(words):
-        piece = word if i == 0 else f" {word}"
-        if current and len(current) + len(piece) > chunk_size:
-            chunks.append(current)
-            current = piece
-        else:
-            current += piece
-    if current:
-        chunks.append(current)
-    return chunks
 
 
 # --- Conversation CRUD (strictly user-scoped) ---
@@ -276,22 +258,58 @@ def stream_agent_turn(
     tool_events_log: list[dict[str, Any]] = []
     search_cache: dict[str, Any] = {}
     mutated_or_previewed_this_turn = False
-    final_text = ""
+    emitted_text_parts: list[str] = []
+    hit_step_limit = False
 
     try:
         for _step in range(settings.agent_max_tool_steps):
-            turn = provider.generate_turn(system_prompt=system_prompt, contents=contents)
+            step_fn_calls: list[AgentFunctionCall] = []
+            step_raw_parts: list[Any] = []
+            step_had_text = False
 
-            if not turn.function_calls:
-                final_text = (turn.text or "").strip()
+            stream_iter = provider.stream_turn(
+                system_prompt=system_prompt, contents=contents
+            )
+            try:
+                for chunk in stream_iter:
+                    if chunk.text_delta:
+                        # Separate prose emitted across distinct tool-call iterations cleanly.
+                        if not step_had_text and emitted_text_parts and not emitted_text_parts[-1].endswith("\n"):
+                            sep = "\n\n"
+                            emitted_text_parts.append(sep)
+                            yield format_sse("message_delta", {"delta": sep})
+                        step_had_text = True
+                        emitted_text_parts.append(chunk.text_delta)
+                        yield format_sse("message_delta", {"delta": chunk.text_delta})
+                    if chunk.function_calls:
+                        step_fn_calls.extend(chunk.function_calls)
+                    if chunk.raw_parts:
+                        step_raw_parts.extend(chunk.raw_parts)
+            finally:
+                close_fn = getattr(stream_iter, "close", None)
+                if callable(close_fn):
+                    close_fn()
+
+            if not step_fn_calls:
                 break
 
-            # Append model's tool-call turn before sending function responses back.
-            if turn.raw_content is not None:
-                contents.append(turn.raw_content)
+            # Append model's streamed tool-call turn before sending function responses back.
+            if step_raw_parts:
+                contents.append(types.Content(role="model", parts=step_raw_parts))
+
+            # ORDER-INDEPENDENT CONFIRMATION GUARD:
+            # Inspect the ENTIRE batch BEFORE executing any tool call. If the batch contains
+            # add_to_cart or preview_order, block every place_order in this batch regardless
+            # of call ordering, and retain the guard for all subsequent iterations this turn.
+            batch_has_cart_or_preview = any(
+                c.name in {"add_to_cart", "preview_order"} for c in step_fn_calls
+            )
+            block_place_order_this_step = (
+                mutated_or_previewed_this_turn or batch_has_cart_or_preview
+            )
 
             fn_responses: list[tuple[AgentFunctionCall, dict[str, Any]]] = []
-            for call in turn.function_calls:
+            for call in step_fn_calls:
                 safe_args = _sanitize_args(call.args)
                 label = TOOL_LABELS.get(call.name, "Working on your request")
                 call_id = call.id or uuid.uuid4().hex[:12]
@@ -342,7 +360,7 @@ def stream_agent_turn(
                     name=call.name,
                     raw_args=exec_args,
                     same_turn_guard_blocked=(
-                        call.name == "place_order" and mutated_or_previewed_this_turn
+                        call.name == "place_order" and block_place_order_this_step
                     ),
                 )
 
@@ -418,14 +436,17 @@ def stream_agent_turn(
 
             contents.append(build_function_response_content(fn_responses))
         else:
-            final_text = (
-                "I reached the maximum number of tool steps for this request. "
-                "Please let me know how you'd like to proceed."
-            )
+            hit_step_limit = True
     except CommerceError as err:
+        session.rollback()
         yield format_sse("error", err.to_payload())
         return
+    except GeneratorExit:
+        # Client cancelled/disconnected mid-stream: leave conversation free of partial assistant rows.
+        session.rollback()
+        return
     except Exception:
+        session.rollback()
         yield format_sse(
             "error",
             {
@@ -435,13 +456,20 @@ def stream_agent_turn(
         )
         return
 
+    if hit_step_limit and not emitted_text_parts:
+        limit_msg = (
+            "I reached the maximum number of tool steps for this request. "
+            "Please let me know how you'd like to proceed."
+        )
+        emitted_text_parts.append(limit_msg)
+        yield format_sse("message_delta", {"delta": limit_msg})
+
+    final_text = "".join(emitted_text_parts).strip()
     if not final_text:
         final_text = "Done! Let me know what you'd like to do next."
+        yield format_sse("message_delta", {"delta": final_text})
 
-    for delta in _chunk_text(final_text):
-        yield format_sse("message_delta", {"delta": delta})
-
-    # Persist assistant turn + complete tool trace.
+    # Persist assistant turn + complete tool trace only after stream finishes cleanly.
     assistant_msg = ConversationMessage(
         id=uuid.UUID(assistant_msg_id),
         conversation_id=conv.id,

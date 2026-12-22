@@ -102,6 +102,7 @@ def get_gemini_tool_declarations() -> list[dict[str, Any]]:
                     "min_rating": {"type": "NUMBER"},
                     "min_spice": {"type": "INTEGER", "description": "0 to 5."},
                     "max_spice": {"type": "INTEGER", "description": "0 to 5."},
+                    "max_eta_minutes": {"type": "INTEGER", "description": "Maximum total delivery ETA (dish prep + travel) in minutes to evaluate meets_max_eta per dish."},
                     "query": {"type": "STRING", "description": "Dish name keyword."},
                     "include_ineligible": {"type": "BOOLEAN", "description": "Set true only to inspect why a dish is ineligible."},
                 },
@@ -343,6 +344,7 @@ def execute_commerce_tool(
                 min_rating=_to_decimal_or_none(args.get("min_rating"), "min_rating"),
                 min_spice=int(args["min_spice"]) if args.get("min_spice") is not None else None,
                 max_spice=int(args["max_spice"]) if args.get("max_spice") is not None else None,
+                max_eta_minutes=int(args["max_eta_minutes"]) if args.get("max_eta_minutes") is not None else None,
                 query=args.get("query"),
                 include_ineligible=bool(args.get("include_ineligible", False)),
             )

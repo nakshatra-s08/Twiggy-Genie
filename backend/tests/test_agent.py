@@ -3,33 +3,75 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
 
 from fastapi.testclient import TestClient
+from google.genai import types
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agent.gemini_client import AgentFunctionCall, AgentModelTurn
+from app.agent.gemini_client import AgentFunctionCall, AgentStreamChunk
+from app.agent.orchestrator import stream_agent_turn
 from app.agent.prompts import build_system_prompt
 from app.agent.routes import get_llm_provider
 from app.agent.tool_adapter import EXACT_TOOL_NAMES, get_gemini_tool_declarations
-from app.database.models import Dish, Order, UserProfile
+from app.commerce.errors import CommerceError
+from app.database.models import ConversationMessage, Dish, Order, UserProfile
 from app.mcp.server import EXPECTED_MCP_TOOLS
 
 
-class _ScriptedLLM:
-    """Deterministic mocked LLM provider (zero paid Gemini calls)."""
+class _ScriptedTurn:
+    """One scripted streaming LLM step made of genuine incremental chunks."""
 
-    def __init__(self, turns: list[AgentModelTurn]) -> None:
+    def __init__(
+        self,
+        *,
+        text_chunks: list[str] | None = None,
+        function_calls: list[AgentFunctionCall] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.text_chunks = list(text_chunks or [])
+        self.function_calls = list(function_calls or [])
+        self.error = error
+
+
+class _ScriptedStreamingLLM:
+    """Deterministic mocked streaming LLM provider (zero paid Gemini calls)."""
+
+    def __init__(self, turns: list[_ScriptedTurn]) -> None:
         self._turns = list(turns)
         self.calls: list[dict[str, Any]] = []
+        self.closed_count = 0
 
-    def generate_turn(self, *, system_prompt: str, contents: list[Any]) -> AgentModelTurn:
+    def stream_turn(
+        self, *, system_prompt: str, contents: list[Any]
+    ) -> Iterator[AgentStreamChunk]:
         self.calls.append({"system_prompt": system_prompt, "contents": list(contents)})
-        if not self._turns:
-            return AgentModelTurn(text="All set.")
-        return self._turns.pop(0)
+        turn = self._turns.pop(0) if self._turns else _ScriptedTurn(text_chunks=["All set."])
+
+        def _gen() -> Iterator[AgentStreamChunk]:
+            try:
+                for piece in turn.text_chunks:
+                    yield AgentStreamChunk(
+                        text_delta=piece,
+                        raw_parts=[types.Part.from_text(text=piece)],
+                    )
+                if turn.error is not None:
+                    raise turn.error
+                if turn.function_calls:
+                    yield AgentStreamChunk(
+                        function_calls=turn.function_calls,
+                        raw_parts=[
+                            types.Part.from_function_call(name=fc.name, args=fc.args)
+                            for fc in turn.function_calls
+                        ],
+                    )
+            finally:
+                self.closed_count += 1
+
+        return _gen()
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -135,36 +177,42 @@ def test_agent_sse_search_add_preview_duplicate_and_same_turn_guard(
     conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
 
     # Turn 1: search + menu + add_to_cart + preview + malicious same-turn place_order attempt!
-    mocked = _ScriptedLLM(
+    mocked = _ScriptedStreamingLLM(
         [
-            AgentModelTurn(
+            _ScriptedTurn(
                 function_calls=[
                     AgentFunctionCall(id="c1", name="search_restaurants", args={"city": "Bengaluru", "cuisine": "South Indian"}),
                 ]
             ),
-            AgentModelTurn(
+            _ScriptedTurn(
                 function_calls=[
                     AgentFunctionCall(id="c2", name="get_menu", args={"restaurant_id": "R001"}),
                 ]
             ),
-            AgentModelTurn(
+            _ScriptedTurn(
                 function_calls=[
                     AgentFunctionCall(id="c3", name="add_to_cart", args={"dish_id": "D0001", "quantity": 1}),
                     AgentFunctionCall(id="c4", name="add_to_cart", args={"dish_id": "D0002", "quantity": 1}),  # nonveg -> must fail!
                 ]
             ),
-            AgentModelTurn(
+            _ScriptedTurn(
                 function_calls=[
                     AgentFunctionCall(id="c5", name="preview_order", args={}),
                 ]
             ),
-            AgentModelTurn(
+            _ScriptedTurn(
                 function_calls=[
                     # Same-turn autonomous place_order MUST be blocked in code!
                     AgentFunctionCall(id="c6", name="place_order", args={"confirmation_id": "attempt-bypass"}),
                 ]
             ),
-            AgentModelTurn(text="I added Mysore Masala Dosa (D0001). Please confirm the preview to place your order."),
+            _ScriptedTurn(
+                text_chunks=[
+                    "I added Mysore Masala Dosa (D0001). ",
+                    "Please confirm the preview ",
+                    "to place your order.",
+                ]
+            ),
         ]
     )
     client.app.dependency_overrides[get_llm_provider] = lambda: mocked  # type: ignore[attr-defined]
@@ -219,14 +267,14 @@ def test_agent_sse_search_add_preview_duplicate_and_same_turn_guard(
         assert dup_events[0][1]["code"] == "DUPLICATE_MESSAGE"
 
         # Turn 2: explicit user approval in a subsequent turn succeeds!
-        mocked_turn2 = _ScriptedLLM(
+        mocked_turn2 = _ScriptedStreamingLLM(
             [
-                AgentModelTurn(
+                _ScriptedTurn(
                     function_calls=[
                         AgentFunctionCall(id="c7", name="place_order", args={"confirmation_id": conf_id}),
                     ]
                 ),
-                AgentModelTurn(text="Your order has been placed!"),
+                _ScriptedTurn(text_chunks=["Your order ", "has been placed!"]),
             ]
         )
         client.app.dependency_overrides[get_llm_provider] = lambda: mocked_turn2  # type: ignore[attr-defined]
@@ -264,10 +312,10 @@ def test_agent_high_value_preview_and_explicit_ui_approval_flow(
         # Add 5 x ₹500 = ₹2,500 (> ₹2,000)
         client.post("/api/cart/items", headers=_auth(tok), json={"dish_id": "D0001", "quantity": 5})
 
-        mocked_preview = _ScriptedLLM(
+        mocked_preview = _ScriptedStreamingLLM(
             [
-                AgentModelTurn(function_calls=[AgentFunctionCall(id="p1", name="preview_order", args={})]),
-                AgentModelTurn(text="Your total is ₹2,500.00 — please approve using the button."),
+                _ScriptedTurn(function_calls=[AgentFunctionCall(id="p1", name="preview_order", args={})]),
+                _ScriptedTurn(text_chunks=["Your total is ₹2,500.00 — ", "please approve using the button."]),
             ]
         )
         client.app.dependency_overrides[get_llm_provider] = lambda: mocked_preview  # type: ignore[attr-defined]
@@ -283,12 +331,12 @@ def test_agent_high_value_preview_and_explicit_ui_approval_flow(
         conf_id = preview["confirmation_id"]
 
         # Agent attempts place_order WITHOUT UI high-value approval -> MUST FAIL
-        mocked_blocked = _ScriptedLLM(
+        mocked_blocked = _ScriptedStreamingLLM(
             [
-                AgentModelTurn(
+                _ScriptedTurn(
                     function_calls=[AgentFunctionCall(id="b1", name="place_order", args={"confirmation_id": conf_id})]
                 ),
-                AgentModelTurn(text="I still need your explicit high-value approval."),
+                _ScriptedTurn(text_chunks=["I still need your explicit high-value approval."]),
             ]
         )
         client.app.dependency_overrides[get_llm_provider] = lambda: mocked_blocked  # type: ignore[attr-defined]
@@ -313,12 +361,12 @@ def test_agent_high_value_preview_and_explicit_ui_approval_flow(
         hv_token = approval.json()["high_value_confirmation_id"]
 
         # Now user confirms final placement via chat carrying explicit approval token
-        mocked_place = _ScriptedLLM(
+        mocked_place = _ScriptedStreamingLLM(
             [
-                AgentModelTurn(
+                _ScriptedTurn(
                     function_calls=[AgentFunctionCall(id="pl1", name="place_order", args={"confirmation_id": conf_id})]
                 ),
-                AgentModelTurn(text="Order placed!"),
+                _ScriptedTurn(text_chunks=["Order placed!"]),
             ]
         )
         client.app.dependency_overrides[get_llm_provider] = lambda: mocked_place  # type: ignore[attr-defined]
@@ -400,15 +448,15 @@ def test_agent_deduplicates_identical_search_calls_within_turn(
     tok = _eval_token(client, diet="veg", city="Bengaluru")
     conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
 
-    mocked = _ScriptedLLM(
+    mocked = _ScriptedStreamingLLM(
         [
-            AgentModelTurn(
+            _ScriptedTurn(
                 function_calls=[
                     AgentFunctionCall(id="s1", name="search_restaurants", args={"city": "Bengaluru", "cuisine": "South Indian"}),
                     AgentFunctionCall(id="s2", name="search_restaurants", args={"cuisine": "South Indian", "city": "Bengaluru"}),
                 ]
             ),
-            AgentModelTurn(text="Here is **Chaat Hub** (`R001`)."),
+            _ScriptedTurn(text_chunks=["Here is ", "**Chaat Hub** (`R001`)."]),
         ]
     )
     client.app.dependency_overrides[get_llm_provider] = lambda: mocked  # type: ignore[attr-defined]
@@ -423,5 +471,183 @@ def test_agent_deduplicates_identical_search_calls_within_turn(
         # Executed only ONCE despite identical duplicate call emitted by model!
         assert len(search_results) == 1
         assert search_results[0]["data"]["restaurants"][0]["display_name"]
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+
+
+def test_genuine_incremental_streaming_preserves_provider_chunk_boundaries(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    tok = _eval_token(client, diet="veg", city="Bengaluru")
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+
+    # Exact chunk boundaries deliberately shorter/longer than legacy _chunk_text(28)
+    expected_chunks = ["Hi!", " Here are ", "spicy options from **Tadka Cafe** (`R073`)."]
+    mocked = _ScriptedStreamingLLM(
+        [
+            _ScriptedTurn(
+                function_calls=[AgentFunctionCall(id="s1", name="search_restaurants", args={"city": "Bengaluru"})],
+            ),
+            _ScriptedTurn(text_chunks=expected_chunks),
+        ]
+    )
+    client.app.dependency_overrides[get_llm_provider] = lambda: mocked  # type: ignore[attr-defined]
+    try:
+        resp = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Find food"},
+        )
+        events = _parse_sse(resp.text)
+        deltas = [d["delta"] for n, d in events if n == "message_delta"]
+        assert deltas == expected_chunks
+        complete_ev = next(d["message"] for n, d in events if n == "message_complete")
+        assert complete_ev["content"] == "".join(expected_chunks)
+        assert mocked.closed_count == 2
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+
+
+def test_streaming_error_and_cancellation_do_not_corrupt_conversation_state(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    import uuid
+    from app.config import get_settings
+
+    tok = _eval_token(client, diet="veg", city="Bengaluru")
+    me = client.get("/api/auth/me", headers=_auth(tok)).json()
+    user_id = uuid.UUID(me["user"]["id"])
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+
+    # 1. Provider error mid-stream emits clean error event and leaves NO partial assistant message
+    mocked_err = _ScriptedStreamingLLM(
+        [
+            _ScriptedTurn(
+                text_chunks=["Partial chunk "],
+                error=CommerceError("LLM_UNAVAILABLE", "Temporary outage", status_code=503),
+            )
+        ]
+    )
+    client.app.dependency_overrides[get_llm_provider] = lambda: mocked_err  # type: ignore[attr-defined]
+    try:
+        resp = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "First message", "client_message_id": "err-turn"},
+        )
+        events = _parse_sse(resp.text)
+        assert any(n == "error" and d["code"] == "LLM_UNAVAILABLE" for n, d in events)
+        assert not any(n == "message_complete" for n, _ in events)
+        msgs = user_clean_db.scalars(
+            select(ConversationMessage).where(ConversationMessage.conversation_id == uuid.UUID(conv_id))
+        ).all()
+        assert [m.role for m in msgs] == ["user"]
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+
+    # 2. Client disconnects/cancels mid-stream (generator.close()) -> closes SDK stream, no partial assistant row
+    mocked_cancel = _ScriptedStreamingLLM(
+        [_ScriptedTurn(text_chunks=["chunk-1 ", "chunk-2 ", "chunk-3"])]
+    )
+    gen = stream_agent_turn(
+        session=user_clean_db,
+        user_id=user_id,
+        conversation_id=uuid.UUID(conv_id),
+        user_content="Cancelled message",
+        settings=get_settings(),
+        client_message_id="cancel-turn",
+        llm_provider=mocked_cancel,
+    )
+    first_frame = next(gen)  # message_start
+    second_frame = next(gen)  # first message_delta
+    assert "message_start" in first_frame
+    assert "chunk-1" in second_frame
+    gen.close()  # simulate client abort
+    assert mocked_cancel.closed_count == 1
+    msgs_after = user_clean_db.scalars(
+        select(ConversationMessage).where(ConversationMessage.conversation_id == uuid.UUID(conv_id))
+    ).all()
+    assert all(m.role == "user" for m in msgs_after)
+    assert len(msgs_after) == 2
+
+
+def test_same_turn_confirmation_guard_is_order_independent(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    """All four batch orderings involving add_to_cart/preview_order + place_order must block placement."""
+    tok = _eval_token(client, diet="veg", city="Bengaluru")
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+
+    # Seed cart with a valid item and mint a real valid confirmation_id so the ONLY reason
+    # place_order fails is the order-independent same-turn confirmation guard!
+    client.post("/api/cart/items", headers=_auth(tok), json={"dish_id": "D0001", "quantity": 1})
+    valid_conf = client.post("/api/orders/preview", headers=_auth(tok)).json()["confirmation_id"]
+
+    cases = [
+        ("add_then_place", [
+            AgentFunctionCall(id="a1", name="add_to_cart", args={"dish_id": "D0001", "quantity": 1}),
+            AgentFunctionCall(id="p1", name="place_order", args={"confirmation_id": valid_conf}),
+        ]),
+        ("place_then_add", [
+            AgentFunctionCall(id="p2", name="place_order", args={"confirmation_id": valid_conf}),
+            AgentFunctionCall(id="a2", name="add_to_cart", args={"dish_id": "D0001", "quantity": 1}),
+        ]),
+        ("preview_then_place", [
+            AgentFunctionCall(id="v3", name="preview_order", args={}),
+            AgentFunctionCall(id="p3", name="place_order", args={"confirmation_id": valid_conf}),
+        ]),
+        ("place_then_preview", [
+            AgentFunctionCall(id="p4", name="place_order", args={"confirmation_id": valid_conf}),
+            AgentFunctionCall(id="v4", name="preview_order", args={}),
+        ]),
+    ]
+
+    try:
+        for idx, (label, batch) in enumerate(cases):
+            mocked = _ScriptedStreamingLLM(
+                [
+                    _ScriptedTurn(function_calls=batch),
+                    _ScriptedTurn(text_chunks=["Please confirm before placing."]),
+                ]
+            )
+            client.app.dependency_overrides[get_llm_provider] = lambda m=mocked: m  # type: ignore[attr-defined]
+            resp = client.post(
+                f"/api/agent/conversations/{conv_id}/messages/stream",
+                headers=_auth(tok),
+                json={"content": f"Attempt {label}", "client_message_id": f"ord-{idx}"},
+            )
+            events = _parse_sse(resp.text)
+            assert not any(n == "order_placed" for n, _ in events), f"{label} placed an order!"
+            assert any(
+                n == "tool_error"
+                and d["name"] == "place_order"
+                and d["error"]["code"] == "EXPLICIT_CONFIRMATION_REQUIRED"
+                for n, d in events
+            ), f"{label} did not trigger EXPLICIT_CONFIRMATION_REQUIRED!"
+            # Refresh confirmation_id after add_to_cart invalidated the prior one
+            latest_preview = client.post("/api/orders/preview", headers=_auth(tok)).json()
+            valid_conf = latest_preview["confirmation_id"]
+            assert user_clean_db.scalars(select(Order)).all() == []
+
+        # Separate subsequent user turn with valid confirmation ID succeeds!
+        mocked_ok = _ScriptedStreamingLLM(
+            [
+                _ScriptedTurn(
+                    function_calls=[
+                        AgentFunctionCall(id="ok1", name="place_order", args={"confirmation_id": valid_conf})
+                    ]
+                ),
+                _ScriptedTurn(text_chunks=["Order confirmed."]),
+            ]
+        )
+        client.app.dependency_overrides[get_llm_provider] = lambda: mocked_ok  # type: ignore[attr-defined]
+        resp_ok = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Yes, confirm my order now", "client_message_id": "ord-final"},
+        )
+        events_ok = _parse_sse(resp_ok.text)
+        assert any(n == "order_placed" for n, _ in events_ok)
+        assert len(user_clean_db.scalars(select(Order)).all()) == 1
     finally:
         client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]

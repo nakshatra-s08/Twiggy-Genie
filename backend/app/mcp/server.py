@@ -159,6 +159,7 @@ def create_mcp_server() -> MCPServer:
         min_rating: Decimal | None = Field(default=None, ge=0, le=5),
         min_spice: int | None = Field(default=None, ge=0, le=5),
         max_spice: int | None = Field(default=None, ge=0, le=5),
+        max_eta_minutes: int | None = Field(default=None, gt=0),
         query: str | None = None,
         include_ineligible: bool = False,
     ) -> MenuResult:
@@ -178,6 +179,7 @@ def create_mcp_server() -> MCPServer:
                     min_rating=_to_decimal_or_none(min_rating, "min_rating"),
                     min_spice=min_spice,
                     max_spice=max_spice,
+                    max_eta_minutes=max_eta_minutes,
                     query=query,
                     include_ineligible=include_ineligible,
                 )

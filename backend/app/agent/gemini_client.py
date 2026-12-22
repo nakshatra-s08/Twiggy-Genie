@@ -1,9 +1,10 @@
-"""Gemini API client wrapper using official google-genai SDK with injectable interface."""
+"""Gemini API client wrapper using official google-genai SDK with genuine streaming."""
 
 from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -41,15 +42,24 @@ class AgentModelTurn:
     raw_content: Any | None = None
 
 
-class AgentLLMProvider(Protocol):
-    """Injectable LLM interface enabling deterministic mocked unit/integration tests."""
+@dataclass
+class AgentStreamChunk:
+    """One incremental chunk yielded directly from the streaming LLM provider."""
 
-    def generate_turn(
+    text_delta: str = ""
+    function_calls: list[AgentFunctionCall] = field(default_factory=list)
+    raw_parts: list[Any] = field(default_factory=list)
+
+
+class AgentLLMProvider(Protocol):
+    """Injectable streaming LLM interface for production Gemini and deterministic tests."""
+
+    def stream_turn(
         self,
         *,
         system_prompt: str,
         contents: list[Any],
-    ) -> AgentModelTurn: ...
+    ) -> Iterator[AgentStreamChunk]: ...
 
 
 def _to_genai_tool() -> types.Tool:
@@ -124,7 +134,7 @@ def _map_gemini_error(exc: Exception, model: str) -> CommerceError:
 
 
 class GeminiLLMProvider:
-    """Production Gemini API provider backed by google-genai SDK."""
+    """Production Gemini API provider backed by google-genai generate_content_stream."""
 
     def __init__(self, settings: Settings) -> None:
         if not settings.gemini_api_key or not settings.gemini_api_key.strip():
@@ -138,19 +148,20 @@ class GeminiLLMProvider:
         self._client = genai.Client(api_key=settings.gemini_api_key.strip())
         self._tools = [_to_genai_tool()]
 
-    def generate_turn(
+    def stream_turn(
         self,
         *,
         system_prompt: str,
         contents: list[Any],
-    ) -> AgentModelTurn:
+    ) -> Iterator[AgentStreamChunk]:
+        """Yield incremental text deltas and function calls as Gemini emits them."""
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            tools=self._tools,
+            temperature=0.2,
+        )
         try:
-            config = types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                tools=self._tools,
-                temperature=0.2,
-            )
-            response = self._client.models.generate_content(
+            stream = self._client.models.generate_content_stream(
                 model=self._model,
                 contents=contents,
                 config=config,
@@ -158,34 +169,83 @@ class GeminiLLMProvider:
         except Exception as exc:
             raise _map_gemini_error(exc, self._model) from exc
 
-        if not response or not getattr(response, "candidates", None):
-            logger.error("Gemini returned empty candidates: model=%s", self._model)
+        saw_any_content = False
+        fc_counter = 0
+        try:
+            for response in stream:
+                candidates = getattr(response, "candidates", None) or []
+                if not candidates:
+                    continue
+                content = getattr(candidates[0], "content", None)
+                parts = list(getattr(content, "parts", None) or [])
+                if not parts:
+                    continue
+
+                chunk_text_parts: list[str] = []
+                chunk_calls: list[AgentFunctionCall] = []
+                chunk_raw_parts: list[Any] = []
+
+                for part in parts:
+                    chunk_raw_parts.append(part)
+                    is_thought = bool(getattr(part, "thought", False))
+                    p_text = getattr(part, "text", None)
+                    if p_text and not is_thought:
+                        chunk_text_parts.append(p_text)
+                    fc = getattr(part, "function_call", None)
+                    if fc is not None and getattr(fc, "name", None):
+                        fc_id = getattr(fc, "id", None) or f"fc-{fc_counter}"
+                        fc_counter += 1
+                        fc_args = dict(getattr(fc, "args", None) or {})
+                        chunk_calls.append(
+                            AgentFunctionCall(id=fc_id, name=fc.name, args=fc_args)
+                        )
+
+                if chunk_text_parts or chunk_calls or chunk_raw_parts:
+                    saw_any_content = True
+                    yield AgentStreamChunk(
+                        text_delta="".join(chunk_text_parts),
+                        function_calls=chunk_calls,
+                        raw_parts=chunk_raw_parts,
+                    )
+        except CommerceError:
+            raise
+        except Exception as exc:
+            raise _map_gemini_error(exc, self._model) from exc
+        finally:
+            close_fn = getattr(stream, "close", None)
+            if callable(close_fn):
+                close_fn()
+
+        if not saw_any_content:
+            logger.error("Gemini stream returned empty candidates: model=%s", self._model)
             raise CommerceError(
                 "LLM_INVALID_RESPONSE",
                 "AI provider returned an empty response.",
                 status_code=502,
             )
 
-        candidate = response.candidates[0]
-        content = getattr(candidate, "content", None)
-        parts = list(getattr(content, "parts", None) or [])
-
-        text_chunks: list[str] = []
+    def generate_turn(
+        self,
+        *,
+        system_prompt: str,
+        contents: list[Any],
+    ) -> AgentModelTurn:
+        """Convenience non-streaming wrapper built on top of stream_turn."""
+        text_parts: list[str] = []
         fn_calls: list[AgentFunctionCall] = []
-        for idx, part in enumerate(parts):
-            p_text = getattr(part, "text", None)
-            if p_text:
-                text_chunks.append(p_text)
-            fc = getattr(part, "function_call", None)
-            if fc is not None and getattr(fc, "name", None):
-                fc_id = getattr(fc, "id", None) or f"fc-{idx}"
-                fc_args = dict(getattr(fc, "args", None) or {})
-                fn_calls.append(AgentFunctionCall(id=fc_id, name=fc.name, args=fc_args))
-
+        raw_parts: list[Any] = []
+        for chunk in self.stream_turn(system_prompt=system_prompt, contents=contents):
+            if chunk.text_delta:
+                text_parts.append(chunk.text_delta)
+            if chunk.function_calls:
+                fn_calls.extend(chunk.function_calls)
+            if chunk.raw_parts:
+                raw_parts.extend(chunk.raw_parts)
+        raw_content = types.Content(role="model", parts=raw_parts) if raw_parts else None
         return AgentModelTurn(
-            text="".join(text_chunks),
+            text="".join(text_parts),
             function_calls=fn_calls,
-            raw_content=content,
+            raw_content=raw_content,
         )
 
 
