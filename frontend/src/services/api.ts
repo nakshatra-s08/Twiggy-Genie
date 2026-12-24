@@ -4,9 +4,11 @@ import type {
   ConfirmHighValueResponse,
   ConversationDetail,
   ConversationSummary,
+  CreatePaymentResponse,
   DietType,
   OrderPreviewView,
   OrderView,
+  PaymentView,
   SSEHandlers,
   User,
   UserProfile,
@@ -178,6 +180,30 @@ export const api = {
 
   advanceOrder: (token: string, orderId: string) =>
     request<OrderView>(`/api/orders/${orderId}/advance`, token, { method: "POST" }),
+
+  // Payments (Phase 6 — Razorpay test mode; server owns amount, currency, and verification)
+  createPayment: (token: string, order_id: string) =>
+    request<CreatePaymentResponse>("/api/payments/create", token, {
+      method: "POST",
+      body: JSON.stringify({ order_id }),
+    }),
+
+  verifyPayment: (
+    token: string,
+    payload: {
+      payment_id?: string;
+      razorpay_order_id: string;
+      razorpay_payment_id: string;
+      razorpay_signature: string;
+    }
+  ) =>
+    request<PaymentView>("/api/payments/verify", token, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getPayment: (token: string, paymentId: string) =>
+    request<PaymentView>(`/api/payments/${paymentId}`, token),
 };
 
 export async function streamAgentMessage(

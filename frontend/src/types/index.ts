@@ -7,6 +7,13 @@ export type OrderStatus =
   | "OUT_FOR_DELIVERY"
   | "DELIVERED"
   | "CANCELLED";
+export type PaymentStatus =
+  | "CREATED"
+  | "PENDING"
+  | "AUTHORIZED"
+  | "CAPTURED"
+  | "FAILED"
+  | "REFUNDED";
 
 export interface User {
   id: string;
@@ -178,6 +185,54 @@ export interface OrderView {
   cancelled_at: string | null;
   cancel_reason: string | null;
   created_at: string;
+  payment_id?: string | null;
+  payment_status?: PaymentStatus | null;
+  is_paid?: boolean;
+}
+
+export interface CreatePaymentResponse {
+  payment_id: string;
+  order_id: string;
+  gateway: string;
+  gateway_order_id: string;
+  key_id: string;
+  amount: string;
+  amount_paise: number;
+  currency: string;
+  status: PaymentStatus;
+  prefill?: { name?: string | null; email?: string | null } | null;
+  reused: boolean;
+}
+
+export interface PaymentView {
+  id: string;
+  order_id: string;
+  gateway: string;
+  gateway_order_id: string;
+  gateway_payment_id: string | null;
+  amount: string;
+  currency: string;
+  status: PaymentStatus;
+  signature_verified: boolean;
+  failure_reason: string | null;
+  order_status: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type OrderPaymentUiPhase =
+  | "idle"
+  | "initializing"
+  | "pending"
+  | "verifying"
+  | "verification_failed"
+  | "failed"
+  | "dismissed"
+  | "succeeded";
+
+export interface OrderPaymentUiState {
+  phase: OrderPaymentUiPhase;
+  message?: string | null;
 }
 
 export type ToolStatus = "pending" | "running" | "completed" | "failed";

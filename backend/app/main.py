@@ -23,6 +23,7 @@ from app.commerce.errors import CommerceError
 from app.config import get_settings
 from app.database.connection import check_database_connection
 from app.mcp.server import build_mcp_asgi_app, create_mcp_server
+from app.payments.router import router as payments_router
 
 
 def _error_response(
@@ -134,7 +135,7 @@ def create_app() -> FastAPI:
             content={"status": "ok", "database": "connected", "env": settings.app_env},
         )
 
-    # Register REST routers (Phases 1, 2 & 3)
+    # Register REST routers (Phases 1, 2, 3 & 6)
     application.include_router(auth_router)
     application.include_router(profile_router)
     application.include_router(eval_router)
@@ -142,6 +143,7 @@ def create_app() -> FastAPI:
     application.include_router(cart_router)
     application.include_router(orders_router)
     application.include_router(agent_router)
+    application.include_router(payments_router)
 
     # Register exact /mcp Streamable HTTP endpoint (no 307 redirect on POST /mcp)
     application.router.routes.append(

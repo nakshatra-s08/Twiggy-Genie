@@ -233,6 +233,16 @@ class OrderView(BaseModel):
     cancelled_at: datetime | None = None
     cancel_reason: str | None = None
     created_at: datetime
+    payment_id: uuid.UUID | None = None
+    payment_status: Literal[
+        "CREATED",
+        "PENDING",
+        "AUTHORIZED",
+        "CAPTURED",
+        "FAILED",
+        "REFUNDED",
+    ] | None = None
+    is_paid: bool = False
 
 
 class CancelOrderRequest(BaseModel):

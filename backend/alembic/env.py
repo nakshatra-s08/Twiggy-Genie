@@ -11,6 +11,7 @@ from sqlalchemy import engine_from_config, pool
 from app.config import normalize_database_url
 from app.database.connection import Base
 from app.database import models  # noqa: F401  # Register all ORM models on metadata
+from app.payments import models as payment_models  # noqa: F401  # Register payment ORM models
 
 config = context.config
 

@@ -42,6 +42,7 @@ from app.database.models import (
     UserProfile,
     utc_now,
 )
+from app.payments.service import get_primary_payment_for_order, has_verified_captured_payment
 
 ORDER_LIFECYCLE_SEQUENCE: tuple[str, ...] = (
     "PLACED",
@@ -458,8 +459,20 @@ def _build_timeline(status: str) -> list[OrderTimelineStep]:
     ]
 
 
-def build_order_view(order: Order) -> OrderView:
+def build_order_view(order: Order, *, session: Session | None = None) -> OrderView:
     eta_note = format_eta_note(order.eta_is_approximate) or ""
+    payment_id: uuid.UUID | None = None
+    payment_status: str | None = None
+    is_paid = False
+    if session is not None:
+        primary_payment = get_primary_payment_for_order(session, order.id)
+        if primary_payment is not None:
+            payment_id = primary_payment.id
+            payment_status = primary_payment.status
+            is_paid = (
+                primary_payment.status == "CAPTURED"
+                and primary_payment.signature_verified is True
+            )
     return OrderView(
         order_id=order.id,
         restaurant_id=order.restaurant_id,
@@ -494,6 +507,9 @@ def build_order_view(order: Order) -> OrderView:
         cancelled_at=order.cancelled_at,
         cancel_reason=order.cancel_reason,
         created_at=order.created_at,
+        payment_id=payment_id,
+        payment_status=payment_status,  # type: ignore[arg-type]
+        is_paid=is_paid,
     )
 
 
@@ -673,7 +689,7 @@ def place_order(
         .where(Order.id == order.id)
     )
     assert loaded is not None
-    return build_order_view(loaded)
+    return build_order_view(loaded, session=session)
 
 
 def list_orders(session: Session, user_id: uuid.UUID) -> OrderListResult:
@@ -690,7 +706,7 @@ def list_orders(session: Session, user_id: uuid.UUID) -> OrderListResult:
     )
     return OrderListResult(
         total=len(orders),
-        orders=[build_order_view(order) for order in orders],
+        orders=[build_order_view(order, session=session) for order in orders],
     )
 
 
@@ -703,7 +719,7 @@ def track_order(session: Session, user_id: uuid.UUID, order_id: uuid.UUID) -> Or
     )
     if order is None:
         raise CommerceError("NOT_FOUND", "Order not found", status_code=404)
-    return build_order_view(order)
+    return build_order_view(order, session=session)
 
 
 def cancel_order(
@@ -790,6 +806,16 @@ def transition_order_status(
                 },
             )
 
+        # Phase 6 payment gate: unpaid or unverified orders MUST NOT enter restaurant processing.
+        if order.status == "PLACED" and normalized_target == "ACCEPTED":
+            if not has_verified_captured_payment(session, order.id):
+                raise CommerceError(
+                    "PAYMENT_REQUIRED",
+                    "A verified captured payment is required before the order can enter restaurant processing.",
+                    status_code=409,
+                    details={"current_status": order.status, "requested_status": normalized_target},
+                )
+
         now = utc_now()
         order.status = normalized_target
         order.status_updated_at = now
@@ -808,7 +834,7 @@ def transition_order_status(
         .where(Order.id == order.id)
     )
     assert loaded is not None
-    return build_order_view(loaded)
+    return build_order_view(loaded, session=session)
 
 
 def advance_order_status(

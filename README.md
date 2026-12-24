@@ -4,12 +4,31 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 | A
 
 Repository: https://github.com/nakshatra-s08/Twiggy-Genie
 
-## Current Status: Phase 3 Complete (Backend + Commerce + MCP + Genie Agent + React Frontend)
+## Current Status: Phase 6 Complete (Razorpay Test-Mode Payment Integration)
 
 Implemented:
 - **Phase 1:** FastAPI modular monolith, SQLAlchemy 2.x + Alembic on Neon PostgreSQL, dataset validation & idempotent seeding (`R001`–`R120`, `D0001`–`D3000`), Argon2id + JWT auth, user profiles, `POST /api/eval/token`.
 - **Phase 2:** Shared commerce service layer (`restaurants`, `menu`, Haversine ETA + city-centre fallback, strict dietary/allergen guardrails, single-restaurant cart, cryptographic single-use 5-min confirmations, separate `> ₹2,000` explicit high-value approval endpoint `POST /api/orders/confirm-high-value`, atomic `SELECT ... FOR UPDATE` order placement, immutable order snapshots, deterministic lifecycle simulator & cancellation), REST commerce endpoints (`/api/restaurants`, `/api/cart`, `/api/orders`), and official MCP Python SDK v2 **Streamable HTTP server at `/mcp`** exposing the **exact 8 tools** with Bearer JWT auth.
-- **Phase 3:** Gemini-powered Genie agent orchestrator (`google-genai`, configurable `GEMINI_API_KEY` & `GEMINI_MODEL`), persisted multi-turn conversations (`conversations`, `conversation_messages`), real-time SSE streaming (`/api/agent/conversations/{id}/messages/stream`), shared 8-tool adapter, same-turn `place_order` code guard, and responsive React 19 + TypeScript + Tailwind CSS v4 frontend with light/dark theme, live tool-call timeline, inline restaurant/dish cards, backend-synced live cart, separate high-value approval card, and order tracker.
+- **Phase 3:** Gemini-powered Genie agent orchestrator (`google-genai`, configurable `GEMINI_API_KEY` & `GEMINI_MODEL`), persisted multi-turn conversations (`conversations`, `conversation_messages`), real-time SSE streaming (`/api/agent/conversations/{id}/messages/stream`), shared 8-tool adapter, order-independent same-turn `place_order` code guard, dish-level ETA, customer-friendly activity timeline, and responsive React 19 + TypeScript + Tailwind CSS v4 frontend.
+- **Phase 4–5:** Live 40-intent Gemini & security evaluation audit, bounded transient backoff (`429/503`), dish-name search & tool-less final synthesis, strict `extra="forbid"` MCP argument validation, and safe PostgreSQL test fixture restoration.
+- **Phase 6 (branch `phase6/razorpay-payments`):** Separate Razorpay test-mode payment layer (`payments` & `payment_webhook_events` tables via Alembic migration `0004_phase6_payments`), REST API (`/api/payments/create`, `/api/payments/verify`, `/api/payments/{id}`, `/api/payments/webhook`), exact Decimal INR→paise conversion, separate HMAC-SHA256 verification for Checkout callbacks (`RAZORPAY_KEY_SECRET`) and raw-body webhooks (`RAZORPAY_WEBHOOK_SECRET`), monotonic state machine preventing regression (`CAPTURED` cannot move to `FAILED`), idempotent concurrent-safe verification & webhooks, order-processing gate (`PLACED → ACCEPTED` requires verified `CAPTURED` payment), and frontend Razorpay Checkout integration with full payment state feedback.
+
+### Razorpay Test-Mode Setup
+
+1. Create a Razorpay account and switch the dashboard to **Test Mode**.
+2. Generate test API keys (`rzp_test_...`) and set a webhook secret in `backend/.env` (never expose secrets to the frontend):
+   ```env
+   RAZORPAY_KEY_ID=rzp_test_...
+   RAZORPAY_KEY_SECRET=...
+   RAZORPAY_WEBHOOK_SECRET=...
+   ```
+3. Configure a webhook in the Razorpay Dashboard pointing to `https://<your-public-url>/api/payments/webhook` (or an ngrok/Cloudflare tunnel locally) using the same `RAZORPAY_WEBHOOK_SECRET` and subscribe to: `payment.authorized`, `payment.captured`, `payment.failed`, `order.paid`, `refund.processed`.
+4. Test locally with Razorpay's official test payment methods documented at https://razorpay.com/docs/payments/payments/test-card-details/ (for example, UPI `success@razorpay` / `failure@razorpay`, or official test card numbers from Razorpay docs — never use real card details).
+5. Run payment & regression tests (uses mocked Razorpay client — zero live charges):
+   ```bash
+   cd backend
+   REQUIRE_TEST_DATABASE_URL=1 TEST_DATABASE_URL="postgresql+psycopg://..." .venv/bin/pytest -v
+   ```
 
 See:
 - [ARCHITECTURE.md](ARCHITECTURE.md) — system architecture, schema, guardrails, SSE protocol, confirmation flow, and MCP tool reference.

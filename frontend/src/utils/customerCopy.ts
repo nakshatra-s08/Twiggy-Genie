@@ -75,6 +75,26 @@ const ERROR_MESSAGES_BY_CODE: Record<string, string> = {
     "This order can no longer be cancelled at its current stage.",
   ORDER_NOT_FOUND:
     "We could not find that order in your account.",
+  PAYMENT_REQUIRED:
+    "Complete and verify payment before the restaurant starts preparing this order.",
+  PAYMENT_GATEWAY_NOT_CONFIGURED:
+    "Online payments are not configured right now. Please try again later.",
+  PAYMENT_GATEWAY_TIMEOUT:
+    "The payment gateway took too long to respond. Please try again.",
+  PAYMENT_GATEWAY_ERROR:
+    "Could not connect to the payment gateway. Please try again.",
+  PAYMENT_AMOUNT_MISMATCH:
+    "The payment amount did not match your order total. No charge was confirmed.",
+  PAYMENT_ORDER_MISMATCH:
+    "Payment details did not match this order. Please retry checkout.",
+  INVALID_PAYMENT_SIGNATURE:
+    "We could not verify this payment. If money was debited, it will reconcile shortly.",
+  ORDER_ALREADY_PAID:
+    "This order has already been paid.",
+  INVALID_ORDER_STATE:
+    "Payment is no longer available for this order.",
+  PAYMENT_CONFLICT:
+    "This payment is already being processed. Please refresh your order status.",
   RESTAURANT_NOT_FOUND:
     "We could not find that restaurant.",
   DISH_NOT_FOUND:

@@ -90,6 +90,17 @@ class Settings(BaseSettings):
     agent_history_limit: int = Field(default=20, alias="AGENT_HISTORY_LIMIT", ge=2, le=50)
     agent_timeout_seconds: float = Field(default=45.0, alias="AGENT_TIMEOUT_SECONDS", gt=0)
 
+    # Phase 6 Razorpay payment configuration (server-side secrets — never expose to frontend)
+    razorpay_key_id: str | None = Field(default=None, alias="RAZORPAY_KEY_ID")
+    razorpay_key_secret: str | None = Field(default=None, alias="RAZORPAY_KEY_SECRET")
+    razorpay_webhook_secret: str | None = Field(default=None, alias="RAZORPAY_WEBHOOK_SECRET")
+    razorpay_api_base_url: str = Field(
+        default="https://api.razorpay.com/v1", alias="RAZORPAY_API_BASE_URL"
+    )
+    razorpay_timeout_seconds: float = Field(
+        default=15.0, alias="RAZORPAY_TIMEOUT_SECONDS", gt=0, le=60
+    )
+
     @field_validator("database_url")
     @classmethod
     def _normalize_db_url(cls, value: str) -> str:

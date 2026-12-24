@@ -21,12 +21,14 @@ import { ProfileModal } from "./components/ProfileModal";
 import { ToolTimeline } from "./components/ToolTimeline";
 import { api, ApiError, streamAgentMessage } from "./services/api";
 import { getCustomerErrorMessage } from "./utils/customerCopy";
+import { loadRazorpayCheckout } from "./utils/razorpay";
 import type {
   AuthResponse,
   CartView,
   ChatMessage,
   ConfirmHighValueResponse,
   ConversationSummary,
+  OrderPaymentUiState,
   OrderPreviewView,
   OrderView,
   ToolEvent,
@@ -79,6 +81,8 @@ export default function App() {
   const [rightTab, setRightTab] = useState<"cart" | "orders">("cart");
   const [cartBusy, setCartBusy] = useState(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [paymentStates, setPaymentStates] = useState<Record<string, OrderPaymentUiState>>({});
+  const paymentLockRef = useRef<Set<string>>(new Set());
   const [cartError, setCartError] = useState<string | null>(null);
 
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -181,6 +185,8 @@ export default function App() {
     setPreview(null);
     setHighValueApproval(null);
     setOrders([]);
+    setPaymentStates({});
+    paymentLockRef.current.clear();
   };
 
   const handleNewConversation = async () => {
@@ -473,6 +479,128 @@ export default function App() {
     }
   };
 
+  const setOrderPaymentUi = useCallback((orderId: string, state: OrderPaymentUiState) => {
+    setPaymentStates((prev) => ({ ...prev, [orderId]: state }));
+  }, []);
+
+  const handlePayOrder = async (order: OrderView) => {
+    if (!token || paymentLockRef.current.has(order.order_id)) return;
+    paymentLockRef.current.add(order.order_id);
+    setBusyOrderId(order.order_id);
+    setCartError(null);
+    setOrderPaymentUi(order.order_id, {
+      phase: "initializing",
+      message: "Preparing secure payment window...",
+    });
+
+    try {
+      const paymentInit = await api.createPayment(token, order.order_id);
+      await loadRazorpayCheckout();
+      if (!window.Razorpay) {
+        throw new Error("Payment window could not be opened.");
+      }
+
+      setOrderPaymentUi(order.order_id, {
+        phase: "pending",
+        message: "Complete payment in the Razorpay window.",
+      });
+
+      const checkout = new window.Razorpay({
+        key: paymentInit.key_id,
+        amount: paymentInit.amount_paise,
+        currency: paymentInit.currency,
+        name: "Twiggy Genie",
+        description: `Order #${order.order_id.slice(0, 8)}`,
+        order_id: paymentInit.gateway_order_id,
+        prefill: {
+          name: paymentInit.prefill?.name || undefined,
+          email: paymentInit.prefill?.email || undefined,
+        },
+        theme: { color: "#C25934" },
+        modal: {
+          ondismiss: () => {
+            paymentLockRef.current.delete(order.order_id);
+            setBusyOrderId(null);
+            setOrderPaymentUi(order.order_id, {
+              phase: "dismissed",
+              message: "Payment window closed before completion. You can retry anytime.",
+            });
+          },
+        },
+        handler: (response) => {
+          void (async () => {
+            setOrderPaymentUi(order.order_id, {
+              phase: "verifying",
+              message: "Verifying payment with the server...",
+            });
+            try {
+              const verified = await api.verifyPayment(token, {
+                payment_id: paymentInit.payment_id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              });
+              await refreshCommerce(token);
+              if (verified.status === "CAPTURED" && verified.signature_verified) {
+                setOrderPaymentUi(order.order_id, {
+                  phase: "succeeded",
+                  message: "Payment verified.",
+                });
+              } else if (verified.status === "AUTHORIZED") {
+                setOrderPaymentUi(order.order_id, {
+                  phase: "pending",
+                  message: "Payment authorised and awaiting final capture.",
+                });
+              } else if (verified.status === "FAILED") {
+                setOrderPaymentUi(order.order_id, {
+                  phase: "failed",
+                  message: "Payment failed. Please retry.",
+                });
+              } else {
+                setOrderPaymentUi(order.order_id, {
+                  phase: "pending",
+                  message: "Payment is still being confirmed.",
+                });
+              }
+            } catch (verifyErr) {
+              setOrderPaymentUi(order.order_id, {
+                phase: "verification_failed",
+                message:
+                  verifyErr instanceof ApiError
+                    ? getCustomerErrorMessage(verifyErr.code, verifyErr.message)
+                    : "Payment verification could not be completed. Please refresh or retry.",
+              });
+            } finally {
+              paymentLockRef.current.delete(order.order_id);
+              setBusyOrderId(null);
+            }
+          })();
+        },
+      });
+
+      checkout.on("payment.failed", () => {
+        paymentLockRef.current.delete(order.order_id);
+        setBusyOrderId(null);
+        setOrderPaymentUi(order.order_id, {
+          phase: "failed",
+          message: "Payment did not go through. You can retry safely.",
+        });
+      });
+
+      checkout.open();
+    } catch (err) {
+      paymentLockRef.current.delete(order.order_id);
+      setBusyOrderId(null);
+      setOrderPaymentUi(order.order_id, {
+        phase: "failed",
+        message:
+          err instanceof ApiError
+            ? getCustomerErrorMessage(err.code, err.message)
+            : "Could not start payment right now. Please try again.",
+      });
+    }
+  };
+
   const handleCancelOrder = async (orderId: string) => {
     if (!token) return;
     setBusyOrderId(orderId);
@@ -495,7 +623,11 @@ export default function App() {
       const updated = await api.advanceOrder(token, orderId);
       setOrders((prev) => prev.map((o) => (o.order_id === updated.order_id ? updated : o)));
     } catch (err) {
-      setCartError(err instanceof ApiError ? err.message : "Could not advance order status.");
+      setCartError(
+        err instanceof ApiError
+          ? getCustomerErrorMessage(err.code, err.message)
+          : "Could not advance order status."
+      );
     } finally {
       setBusyOrderId(null);
     }
@@ -931,6 +1063,7 @@ export default function App() {
           orders={orders}
           busy={cartBusy}
           busyOrderId={busyOrderId}
+          paymentStates={paymentStates}
           cartError={cartError}
           onUpdateQty={(id, qty) => void handleUpdateQty(id, qty)}
           onRemoveItem={(id) => void handleRemoveItem(id)}
@@ -938,6 +1071,7 @@ export default function App() {
           onApproveHighValue={() => void handleApproveHighValue()}
           onConfirmPlaceOrder={() => void handleConfirmPlaceOrder()}
           onCancelPreview={clearPreviewState}
+          onPayOrder={(order) => void handlePayOrder(order)}
           onCancelOrder={(id) => void handleCancelOrder(id)}
           onAdvanceOrder={(id) => void handleAdvanceOrder(id)}
         />
@@ -959,6 +1093,7 @@ export default function App() {
               orders={orders}
               busy={cartBusy}
               busyOrderId={busyOrderId}
+              paymentStates={paymentStates}
               cartError={cartError}
               onUpdateQty={(id, qty) => void handleUpdateQty(id, qty)}
               onRemoveItem={(id) => void handleRemoveItem(id)}
@@ -966,6 +1101,7 @@ export default function App() {
               onApproveHighValue={() => void handleApproveHighValue()}
               onConfirmPlaceOrder={() => void handleConfirmPlaceOrder()}
               onCancelPreview={clearPreviewState}
+              onPayOrder={(order) => void handlePayOrder(order)}
               onCancelOrder={(id) => void handleCancelOrder(id)}
               onAdvanceOrder={(id) => void handleAdvanceOrder(id)}
               onCloseMobile={() => setMobileCartOpen(false)}

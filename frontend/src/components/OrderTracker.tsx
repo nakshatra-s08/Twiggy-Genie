@@ -1,5 +1,14 @@
-import { AlertTriangle, CheckCircle2, Clock, FastForward, XCircle } from "lucide-react";
-import type { OrderStatus, OrderView } from "../types";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  FastForward,
+  Loader2,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
+import type { OrderPaymentUiState, OrderStatus, OrderView } from "../types";
 import { formatINR, formatRestaurantDisplayName } from "../utils/format";
 
 const STEPS: OrderStatus[] = [
@@ -19,14 +28,54 @@ const LABELS: Record<OrderStatus, string> = {
   CANCELLED: "Cancelled",
 };
 
+function getPaymentBadge(
+  order: OrderView,
+  uiState?: OrderPaymentUiState
+): { label: string; tone: "success" | "warning" | "danger" | "neutral" } | null {
+  if (order.is_paid || order.payment_status === "CAPTURED" || uiState?.phase === "succeeded") {
+    return { label: "Paid", tone: "success" };
+  }
+  if (order.payment_status === "REFUNDED") {
+    return { label: "Refunded", tone: "neutral" };
+  }
+  if (uiState?.phase === "initializing") {
+    return { label: "Initialising", tone: "neutral" };
+  }
+  if (uiState?.phase === "verifying") {
+    return { label: "Verifying", tone: "warning" };
+  }
+  if (uiState?.phase === "verification_failed") {
+    return { label: "Verification failed", tone: "danger" };
+  }
+  if (uiState?.phase === "failed" || order.payment_status === "FAILED") {
+    return { label: "Payment failed", tone: "danger" };
+  }
+  if (
+    uiState?.phase === "pending" ||
+    order.payment_status === "PENDING" ||
+    order.payment_status === "AUTHORIZED" ||
+    order.payment_status === "CREATED"
+  ) {
+    return { label: "Payment pending", tone: "warning" };
+  }
+  if (order.status === "PLACED") {
+    return { label: "Awaiting payment", tone: "warning" };
+  }
+  return null;
+}
+
 export function OrderTracker({
   orders,
   busyOrderId,
+  paymentStates,
+  onPayOrder,
   onCancel,
   onAdvance,
 }: {
   orders: OrderView[];
   busyOrderId: string | null;
+  paymentStates: Record<string, OrderPaymentUiState>;
+  onPayOrder: (order: OrderView) => void;
   onCancel: (orderId: string) => void;
   onAdvance: (orderId: string) => void;
 }) {
@@ -43,7 +92,7 @@ export function OrderTracker({
           No orders yet
         </p>
         <p className="mt-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-          Confirmed orders appear here with delivery progress
+          Confirmed orders appear here with payment and delivery progress
         </p>
       </div>
     );
@@ -54,8 +103,20 @@ export function OrderTracker({
       {orders.map((order) => {
         const isCancelled = order.status === "CANCELLED";
         const isDelivered = order.status === "DELIVERED";
+        const isPaid = Boolean(order.is_paid || order.payment_status === "CAPTURED");
         const activeIdx = STEPS.indexOf(order.status);
         const busy = busyOrderId === order.order_id;
+        const uiState = paymentStates[order.order_id];
+        const paymentInFlight =
+          uiState?.phase === "initializing" || uiState?.phase === "verifying";
+        const canPay = !isCancelled && order.status === "PLACED" && !isPaid;
+        const canAdvance = !isCancelled && !isDelivered && (order.status !== "PLACED" || isPaid);
+        const isRetry =
+          uiState?.phase === "failed" ||
+          uiState?.phase === "verification_failed" ||
+          uiState?.phase === "dismissed" ||
+          order.payment_status === "FAILED";
+        const badge = getPaymentBadge(order, uiState);
 
         return (
           <article
@@ -144,6 +205,7 @@ export function OrderTracker({
               </div>
             )}
 
+            {/* Actual backend bill breakdown (no invented charges) */}
             <ul className="mt-3 space-y-1 text-xs" style={{ color: "var(--ink-secondary)" }}>
               {order.items.map((item) => (
                 <li key={item.id} className="flex justify-between gap-2">
@@ -159,12 +221,92 @@ export function OrderTracker({
             </ul>
 
             <div
-              className="mt-3 flex items-center justify-between border-t pt-2 text-xs font-medium"
-              style={{ borderColor: "var(--border)", color: "var(--ink)" }}
+              className="mt-3 space-y-1 border-t pt-2 text-xs"
+              style={{ borderColor: "var(--border)", color: "var(--ink-secondary)" }}
             >
-              <span>Total</span>
-              <span className="tabular-nums font-mono">{formatINR(order.total)}</span>
+              <div className="flex justify-between">
+                <span>Item total</span>
+                <span className="tabular-nums font-mono">{formatINR(order.subtotal)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Delivery fee</span>
+                <span className="tabular-nums font-mono">{formatINR(order.delivery_fee)}</span>
+              </div>
+              <div
+                className="flex items-center justify-between pt-1 font-medium"
+                style={{ color: "var(--ink)" }}
+              >
+                <span>Final payable</span>
+                <span className="tabular-nums font-mono">{formatINR(order.total)}</span>
+              </div>
             </div>
+
+            {/* Payment status & method */}
+            {badge && (
+              <div
+                className="mt-3 flex items-center justify-between rounded-lg border px-2.5 py-2 text-xs"
+                style={{
+                  backgroundColor:
+                    badge.tone === "success"
+                      ? "var(--success-soft)"
+                      : badge.tone === "danger"
+                        ? "var(--danger-soft)"
+                        : badge.tone === "warning"
+                          ? "var(--warning-soft)"
+                          : "var(--bg)",
+                  borderColor: "var(--border)",
+                }}
+              >
+                <span
+                  className="inline-flex items-center gap-1.5 font-medium"
+                  style={{
+                    color:
+                      badge.tone === "success"
+                        ? "var(--success)"
+                        : badge.tone === "danger"
+                          ? "var(--danger)"
+                          : badge.tone === "warning"
+                            ? "var(--warning)"
+                            : "var(--ink-secondary)",
+                  }}
+                >
+                  {badge.tone === "success" ? (
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  ) : paymentInFlight ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" strokeWidth={1.5} />
+                  ) : badge.tone === "danger" ? (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  ) : (
+                    <CreditCard className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  )}
+                  {badge.label}
+                </span>
+                <span style={{ color: "var(--ink-muted)" }}>Razorpay · Test</span>
+              </div>
+            )}
+
+            {uiState?.message && !isPaid && (
+              <p
+                role={
+                  uiState.phase === "failed" || uiState.phase === "verification_failed"
+                    ? "alert"
+                    : "status"
+                }
+                className="mt-2 rounded-[6px] px-2.5 py-1.5 text-xs"
+                style={{
+                  backgroundColor:
+                    uiState.phase === "failed" || uiState.phase === "verification_failed"
+                      ? "var(--danger-soft)"
+                      : "var(--bg)",
+                  color:
+                    uiState.phase === "failed" || uiState.phase === "verification_failed"
+                      ? "var(--danger)"
+                      : "var(--ink-secondary)",
+                }}
+              >
+                {uiState.message}
+              </p>
+            )}
 
             {isCancelled && order.cancel_reason && (
               <div
@@ -176,11 +318,34 @@ export function OrderTracker({
               </div>
             )}
 
-            <div className="mt-3 flex gap-2">
+            {canPay && (
+              <button
+                type="button"
+                disabled={busy || paymentInFlight}
+                onClick={() => onPayOrder(order)}
+                className="btn-press mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
+                style={{ backgroundColor: "var(--accent-btn-bg)", color: "var(--accent-ink)" }}
+              >
+                {paymentInFlight ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <CreditCard className="h-3.5 w-3.5" strokeWidth={1.5} />
+                )}
+                {uiState?.phase === "initializing"
+                  ? "Initialising payment"
+                  : uiState?.phase === "verifying"
+                    ? "Verifying payment"
+                    : isRetry
+                      ? `Retry payment · ${formatINR(order.total)}`
+                      : `Pay now · ${formatINR(order.total)}`}
+              </button>
+            )}
+
+            <div className="mt-2 flex gap-2">
               {order.can_cancel && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || paymentInFlight}
                   onClick={() => onCancel(order.order_id)}
                   className="btn-press h-8 flex-1 rounded-lg border text-xs font-medium disabled:opacity-40"
                   style={{
@@ -195,7 +360,7 @@ export function OrderTracker({
               {!isCancelled && !isDelivered && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || paymentInFlight || !canAdvance}
                   onClick={() => onAdvance(order.order_id)}
                   className="btn-press inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-40"
                   style={{
@@ -203,7 +368,11 @@ export function OrderTracker({
                     color: "var(--ink-secondary)",
                     backgroundColor: "var(--bg)",
                   }}
-                  title="Advance order lifecycle simulator one step"
+                  title={
+                    canAdvance
+                      ? "Advance order lifecycle simulator one step"
+                      : "Verify payment before starting restaurant processing"
+                  }
                 >
                   <FastForward className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
                   Next step

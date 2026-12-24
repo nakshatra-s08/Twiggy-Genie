@@ -133,8 +133,35 @@ Endpoints (all require Bearer JWT):
 - `DELETE /api/agent/conversations/{id}`
 - `POST /api/agent/conversations/{id}/messages/stream` (`text/event-stream`)
 
-## 9. Known Limitations
+## 9. Razorpay Payment Integration (Phase 6 — Test Mode)
+
+Uses the project's existing `httpx` dependency plus stdlib `hmac`/`hashlib` (no redundant SDK dependency). Payment state stays strictly separate from food-order lifecycle state in the `payments` and `payment_webhook_events` tables (`0004_phase6_payments`).
+
+Environment variables in `backend/.env` (server-side ONLY — never expose secret/webhook secret to the frontend):
+```env
+RAZORPAY_KEY_ID=rzp_test_...
+RAZORPAY_KEY_SECRET=...
+RAZORPAY_WEBHOOK_SECRET=...
+# Optional overrides:
+# RAZORPAY_API_BASE_URL=https://api.razorpay.com/v1
+# RAZORPAY_TIMEOUT_SECONDS=15
+```
+
+Endpoints:
+- `POST /api/payments/create` (JWT) — body `{"order_id": "<uuid>"}`. Server sources amount from `orders.total`, converts INR→paise via exact `Decimal`, reuses an active unpaid `CREATED`/`PENDING` attempt if present, and returns only the public `key_id` and `gateway_order_id`.
+- `POST /api/payments/verify` (JWT) — body `{"payment_id": "<uuid>", "razorpay_order_id": "...", "razorpay_payment_id": "...", "razorpay_signature": "..."}`. Verifies HMAC-SHA256 of `order_id|payment_id` using `RAZORPAY_KEY_SECRET`, fetches authoritative payment details from Razorpay to verify amount/currency/order/status, and updates payment status idempotently with row-level locking.
+- `GET /api/payments/{payment_id}` (JWT) — strictly user-scoped payment lookup.
+- `POST /api/payments/webhook` — verifies `X-Razorpay-Signature` against the **unmodified raw HTTP request body** using `RAZORPAY_WEBHOOK_SECRET` (separate mechanism from Checkout verification). Deduplicates via `payment_webhook_events.event_id` (`X-Razorpay-Event-Id` or raw-body SHA-256 fallback). Never regresses `CAPTURED` to `FAILED` on out-of-order events.
+
+Order-processing gate:
+- `place_order` continues to enforce all Phase 2/3 confirmation, high-value approval, diet, allergen, budget, and open-restaurant rules, creating the order in `PLACED`.
+- Transitioning `PLACED → ACCEPTED` (restaurant processing) is blocked with `409 PAYMENT_REQUIRED` until a signature-verified `CAPTURED` payment exists for the order.
+- Failed/dismissed payments preserve the `PLACED` order so retrying creates a new payment attempt without creating duplicate food orders.
+
+## 10. Known Limitations
 - Live Gemini generation requires configuring `GEMINI_API_KEY` in `backend/.env`; without it, Genie returns a clean `AGENT_NOT_CONFIGURED` SSE error (automated tests use a deterministic mocked LLM provider).
+- Live Razorpay test-mode checkout requires configuring `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in `backend/.env`; automated tests use a deterministic mocked gateway client.
 - `order_lifecycle` simulation is advanced via explicit service calls or `POST /api/orders/{order_id}/advance` (no background timer daemon yet).
+- Automatic refund initiation when cancelling a paid `PLACED` order is not implemented in Phase 6 (inbound `refund.processed` webhook handling is supported).
 - Single-restaurant active cart only (`DIFFERENT_RESTAURANT` returned unless `replace_cart=true`).
 - Interactive MCP Inspector browser UI check is left for manual verification.

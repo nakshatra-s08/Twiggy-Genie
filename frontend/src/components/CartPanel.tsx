@@ -2,6 +2,7 @@ import { AlertTriangle, Minus, Plus, Receipt, ShoppingBag, Trash2, X } from "luc
 import type {
   CartView,
   ConfirmHighValueResponse,
+  OrderPaymentUiState,
   OrderPreviewView,
   OrderView,
 } from "../types";
@@ -19,6 +20,7 @@ export function CartPanel({
   orders,
   busy,
   busyOrderId,
+  paymentStates,
   cartError,
   onUpdateQty,
   onRemoveItem,
@@ -26,6 +28,7 @@ export function CartPanel({
   onApproveHighValue,
   onConfirmPlaceOrder,
   onCancelPreview,
+  onPayOrder,
   onCancelOrder,
   onAdvanceOrder,
   onCloseMobile,
@@ -38,6 +41,7 @@ export function CartPanel({
   orders: OrderView[];
   busy: boolean;
   busyOrderId: string | null;
+  paymentStates: Record<string, OrderPaymentUiState>;
   cartError: string | null;
   onUpdateQty: (itemId: string, qty: number) => void;
   onRemoveItem: (itemId: string) => void;
@@ -45,6 +49,7 @@ export function CartPanel({
   onApproveHighValue: () => void;
   onConfirmPlaceOrder: () => void;
   onCancelPreview: () => void;
+  onPayOrder: (order: OrderView) => void;
   onCancelOrder: (orderId: string) => void;
   onAdvanceOrder: (orderId: string) => void;
   onCloseMobile?: () => void;
@@ -142,6 +147,8 @@ export function CartPanel({
           <OrderTracker
             orders={orders}
             busyOrderId={busyOrderId}
+            paymentStates={paymentStates}
+            onPayOrder={onPayOrder}
             onCancel={onCancelOrder}
             onAdvance={onAdvanceOrder}
           />

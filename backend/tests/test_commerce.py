@@ -756,6 +756,32 @@ def test_order_lifecycle_cancellation_and_snapshots(
         transition_order_status(user_clean_db, uuid.UUID(o2_id), "DELIVERED")
     assert getattr(exc.value, "code", None) == "INVALID_STATUS_TRANSITION"
 
+    # Phase 6 payment gate: unpaid PLACED order cannot enter restaurant processing (ACCEPTED)
+    unpaid_adv = client.post(f"/api/orders/{o2_id}/advance", headers=_auth_header(tok_a))
+    assert unpaid_adv.status_code == 409
+    assert unpaid_adv.json()["error"]["code"] == "PAYMENT_REQUIRED"
+
+    # Record a verified captured payment so lifecycle progression can be tested
+    from app.payments.models import Payment
+
+    o2_row = user_clean_db.get(Order, uuid.UUID(o2_id))
+    assert o2_row is not None
+    user_clean_db.add(
+        Payment(
+            order_id=o2_row.id,
+            user_id=o2_row.user_id,
+            gateway="razorpay",
+            gateway_order_id=f"order_lifecycle_{o2_row.id.hex[:12]}",
+            gateway_payment_id=f"pay_lifecycle_{o2_row.id.hex[:12]}",
+            amount=o2_row.total,
+            currency="INR",
+            status="CAPTURED",
+            signature_verified=True,
+        )
+    )
+    user_clean_db.commit()
+    user_clean_db.expire_all()
+
     # Valid transitions: PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED
     for expected in ("ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"):
         adv = client.post(f"/api/orders/{o2_id}/advance", headers=_auth_header(tok_a))
