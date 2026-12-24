@@ -258,21 +258,48 @@ export function DeliveryDashboard({
         )}
 
         {d.status === "IN_TRANSIT" && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void run(d.id, async () => {
-                await api.completeDelivery(token, d.id);
-                return "Order marked delivered and partner restored to available.";
-              })
-            }
-            className="btn-press mt-3 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-medium disabled:opacity-40"
-            style={{ backgroundColor: "var(--accent-btn-bg)", color: "var(--accent-ink)" }}
-          >
-            <Truck className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Complete delivery
-          </button>
+          <div className="mt-3 space-y-2">
+            <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--ink-muted)" }}>
+              <span>Simulated route progress</span>
+              <span className="tabular-nums font-mono">{d.progress_percent ?? 0}%</span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy || (d.progress_percent ?? 0) >= 90}
+                onClick={() =>
+                  void run(d.id, async () => {
+                    const updated = await api.advanceDeliveryLocation(token, d.id);
+                    return `Partner moved forward (${updated.progress_percent ?? 0}% of route).`;
+                  })
+                }
+                className="btn-press inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                style={{
+                  borderColor: "var(--border-strong)",
+                  color: "var(--ink)",
+                  backgroundColor: "var(--bg)",
+                }}
+              >
+                <Navigation className="h-3.5 w-3.5" strokeWidth={1.5} />
+                Move +25%
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(d.id, async () => {
+                    await api.completeDelivery(token, d.id);
+                    return "Order marked delivered and partner restored to available.";
+                  })
+                }
+                className="btn-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-medium disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent-btn-bg)", color: "var(--accent-ink)" }}
+              >
+                <Truck className="h-3.5 w-3.5" strokeWidth={1.5} />
+                Complete
+              </button>
+            </div>
+          </div>
         )}
       </article>
     );

@@ -29,6 +29,8 @@ export function CartPanel({
   onConfirmPlaceOrder,
   onCancelPreview,
   onPayOrder,
+  onTrackOrder,
+  onReorder,
   onCancelOrder,
   onAdvanceOrder,
   onCloseMobile,
@@ -50,6 +52,8 @@ export function CartPanel({
   onConfirmPlaceOrder: () => void;
   onCancelPreview: () => void;
   onPayOrder: (order: OrderView) => void;
+  onTrackOrder: (orderId: string) => void;
+  onReorder: (orderId: string) => void;
   onCancelOrder: (orderId: string) => void;
   onAdvanceOrder: (orderId: string) => void;
   onCloseMobile?: () => void;
@@ -149,6 +153,8 @@ export function CartPanel({
             busyOrderId={busyOrderId}
             paymentStates={paymentStates}
             onPayOrder={onPayOrder}
+            onTrackOrder={onTrackOrder}
+            onReorder={onReorder}
             onCancel={onCancelOrder}
             onAdvance={onAdvanceOrder}
           />

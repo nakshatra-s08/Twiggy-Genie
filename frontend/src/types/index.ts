@@ -246,6 +246,7 @@ export interface DeliveryView {
   destination_longitude: number;
   distance_km: string | null;
   estimated_delivery_time: string | null;
+  progress_percent?: number;
   assigned_at: string | null;
   picked_up_at: string | null;
   in_transit_at: string | null;
@@ -253,6 +254,56 @@ export interface DeliveryView {
   is_demo: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface TrackingTimelineStep {
+  key: string;
+  label: string;
+  state: "completed" | "current" | "pending" | "terminal";
+  timestamp: string | null;
+}
+
+export interface OrderTrackingSnapshot {
+  order_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  order_status: OrderStatus;
+  payment_status: PaymentStatus | null;
+  is_paid: boolean;
+  subtotal: string;
+  delivery_fee: string;
+  total: string;
+  currency: string;
+  created_at: string;
+  updated_at: string;
+  cancellation_reason: string | null;
+  rejection_reason: string | null;
+  items: OrderItemView[];
+  delivery_id: string | null;
+  delivery_status: DeliveryStatus | null;
+  partner_name: string | null;
+  partner_vehicle: PartnerVehicle | null;
+  pickup_latitude: number;
+  pickup_longitude: number;
+  destination_latitude: number;
+  destination_longitude: number;
+  simulated_latitude: number | null;
+  simulated_longitude: number | null;
+  progress_percent: number;
+  remaining_distance_km: string | null;
+  eta_min_minutes: number | null;
+  eta_max_minutes: number | null;
+  eta_label: string;
+  estimated_delivery_time: string | null;
+  timeline: TrackingTimelineStep[];
+  is_demo: boolean;
+  simulation_disclosure: string;
+}
+
+export interface ReorderResult {
+  cart: CartView;
+  added_count: number;
+  skipped_items: { dish_id: string | null; dish_name: string; reason: string }[];
 }
 
 export interface RestaurantReadyResponse {

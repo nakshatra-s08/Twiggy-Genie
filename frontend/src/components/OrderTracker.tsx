@@ -72,6 +72,8 @@ export function OrderTracker({
   busyOrderId,
   paymentStates,
   onPayOrder,
+  onTrackOrder,
+  onReorder,
   onCancel,
   onAdvance,
 }: {
@@ -79,6 +81,8 @@ export function OrderTracker({
   busyOrderId: string | null;
   paymentStates: Record<string, OrderPaymentUiState>;
   onPayOrder: (order: OrderView) => void;
+  onTrackOrder: (orderId: string) => void;
+  onReorder: (orderId: string) => void;
   onCancel: (orderId: string) => void;
   onAdvance: (orderId: string) => void;
 }) {
@@ -153,7 +157,7 @@ export function OrderTracker({
                   className="tabular-nums mt-1 block text-xs"
                   style={{ fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
                 >
-                  #{order.order_id.slice(0, 8)}
+                  #{order.order_id.slice(0, 8)} · {new Date(order.created_at).toLocaleDateString()}
                 </code>
               </div>
               <span
@@ -371,6 +375,35 @@ export function OrderTracker({
                       : `Pay now · ${formatINR(order.total)}`}
               </button>
             )}
+
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                onClick={() => onTrackOrder(order.order_id)}
+                className="btn-press inline-flex h-8 flex-1 items-center justify-center rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)]"
+                style={{
+                  borderColor: "var(--border-strong)",
+                  color: "var(--ink)",
+                  backgroundColor: "var(--bg)",
+                }}
+              >
+                Track order
+              </button>
+              {isDelivered && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onReorder(order.order_id)}
+                  className="btn-press inline-flex h-8 flex-1 items-center justify-center rounded-lg text-xs font-medium disabled:opacity-40"
+                  style={{
+                    backgroundColor: "var(--accent-btn-bg)",
+                    color: "var(--accent-ink)",
+                  }}
+                >
+                  Reorder
+                </button>
+              )}
+            </div>
 
             <div className="mt-2 flex gap-2">
               {order.can_cancel && (

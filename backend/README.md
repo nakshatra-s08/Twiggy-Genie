@@ -187,7 +187,14 @@ Delivery endpoints:
 - `POST /api/deliveries/{delivery_id}/start` (`delivery_operator` — moves order to `OUT_FOR_DELIVERY`)
 - `POST /api/deliveries/{delivery_id}/complete` (`delivery_operator` — moves order to `DELIVERED`, restores partner to `AVAILABLE`)
 
-## 11. Known Limitations
+## 11. Customer Delivery Tracking, SSE & Safe Reorder (Phase 8)
+
+- `GET /api/orders/{order_id}/tracking` (JWT — owning customer, owning restaurant operator, or delivery operator): returns the full 8-stage timeline, delivery partner info (no personal phone exposed to customers), pickup/destination/simulated coordinates, route progress %, and dynamic non-negative simulated ETA range (`is_demo: true`).
+- `GET /api/orders/{order_id}/events` (Bearer JWT SSE stream): verifies ownership before subscribing, sends authoritative `snapshot` immediately, pushes live `tracking` updates on order/delivery/location mutations, closes automatically on terminal states (`DELIVERED`/`CANCELLED`/`REJECTED`), and cleans up disconnected subscribers.
+- `POST /api/deliveries/{delivery_id}/advance-location` (`delivery_operator`): deterministically advances an `IN_TRANSIT` partner forward (`25% → 50% → 75% → 90%`; `complete` places them at `100%` destination).
+- `POST /api/orders/{order_id}/reorder` (owning customer JWT): rebuilds a fresh cart through `add_to_cart`, enforcing live dietary, allergen, open-restaurant, and pricing guardrails. Skipped ineligible items are reported explicitly.
+
+## 12. Known Limitations
 - Live Gemini generation requires configuring `GEMINI_API_KEY` in `backend/.env`; without it, Genie returns a clean `AGENT_NOT_CONFIGURED` SSE error (automated tests use a deterministic mocked LLM provider).
 - Live Razorpay test-mode checkout requires configuring `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in `backend/.env`; automated tests use a deterministic mocked gateway client.
 - `order_lifecycle` simulation is advanced via explicit service calls or `POST /api/orders/{order_id}/advance` (no background timer daemon yet).

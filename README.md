@@ -4,7 +4,7 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 | A
 
 Repository: https://github.com/nakshatra-s08/Twiggy-Genie
 
-## Current Status: Phase 7 Complete (Restaurant Operations & Delivery Simulator)
+## Current Status: Phase 8 Complete (Customer Delivery Tracking & Real-Time SSE)
 
 Implemented:
 - **Phase 1:** FastAPI modular monolith, SQLAlchemy 2.x + Alembic on Neon PostgreSQL, dataset validation & idempotent seeding (`R001`–`R120`, `D0001`–`D3000`), Argon2id + JWT auth, user profiles, `POST /api/eval/token`.
@@ -12,7 +12,8 @@ Implemented:
 - **Phase 3:** Gemini-powered Genie agent orchestrator (`google-genai`, configurable `GEMINI_API_KEY` & `GEMINI_MODEL`), persisted multi-turn conversations (`conversations`, `conversation_messages`), real-time SSE streaming (`/api/agent/conversations/{id}/messages/stream`), shared 8-tool adapter, order-independent same-turn `place_order` code guard, dish-level ETA, customer-friendly activity timeline, and responsive React 19 + TypeScript + Tailwind CSS v4 frontend.
 - **Phase 4–5:** Live 40-intent Gemini & security evaluation audit, bounded transient backoff (`429/503`), dish-name search & tool-less final synthesis, strict `extra="forbid"` MCP argument validation, and safe PostgreSQL test fixture restoration.
 - **Phase 6 (`phase6/razorpay-payments`):** Separate Razorpay test-mode payment layer (`payments` & `payment_webhook_events`, `0004_phase6_payments`), REST API (`/api/payments/create`, `/api/payments/verify`, `/api/payments/{id}`, `/api/payments/webhook`), exact Decimal INR→paise conversion, separate HMAC-SHA256 verification for Checkout callbacks and raw-body webhooks, monotonic state machine, and `PLACED → ACCEPTED` payment gate.
-- **Phase 7 (branch `phase7/restaurant-delivery-engine`):** Role-scoped restaurant operations & simulated delivery engine (`0005_phase7_ops_delivery`), extended lifecycle (`PLACED → ACCEPTED → PREPARING → READY_FOR_PICKUP → OUT_FOR_DELIVERY → DELIVERED`, plus `REJECTED`/`CANCELLED`), `delivery_partners` (12 seeded demo partners across all 6 cities) & `deliveries` (unique order FK + partial unique active-partner index), Haversine nearest-partner assignment with `FOR UPDATE SKIP LOCKED`, honest pending-assignment state when no partner is available, deterministic pickup/transit/complete simulator, and dedicated `/restaurant/dashboard` & `/delivery/dashboard` views.
+- **Phase 7 (`phase7/restaurant-delivery-engine`):** Role-scoped restaurant operations & simulated delivery engine (`0005_phase7_ops_delivery`), extended lifecycle (`PLACED → ACCEPTED → PREPARING → READY_FOR_PICKUP → OUT_FOR_DELIVERY → DELIVERED`, plus `REJECTED`/`CANCELLED`), `delivery_partners` (12 seeded demo partners across all 6 cities) & `deliveries` (unique order FK + partial unique active-partner index), Haversine nearest-partner assignment with `FOR UPDATE SKIP LOCKED`, honest pending-assignment state when no partner is available, deterministic pickup/transit/complete simulator, and dedicated `/restaurant/dashboard` & `/delivery/dashboard` views.
+- **Phase 8 (branch `phase8/customer-tracking-realtime`):** Customer tracking page (`/orders/:orderId/tracking`) with **Leaflet + OpenStreetMap** map (restaurant, destination, simulated delivery partner, dashed simplified route line), deterministic monotonic transit movement (`25% → 50% → 75% → 90% → 100%` via `POST /api/deliveries/{id}/advance-location`), dynamic non-negative simulated ETA range, authenticated SSE real-time updates (`GET /api/orders/{id}/events`) with automatic reconnect & deduplication, complete 8-stage timeline, and safe `Reorder` (`POST /api/orders/{id}/reorder`) enforcing live dietary/allergen guardrails on a fresh cart.
 
 ### Demo Operations Accounts (Local/Test Only)
 

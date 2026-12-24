@@ -16,15 +16,24 @@ from app.commerce.eta import haversine_km
 from app.commerce.orders import build_order_view
 from app.config import Settings
 from app.database.models import Order, Restaurant, User, utc_now
+from app.delivery.events import tracking_bus
 from app.delivery.models import Delivery, DeliveryPartner
 from app.delivery.schemas import (
     DeliveryDashboardResponse,
     DeliveryPartnerView,
     DeliveryTrackingView,
     DeliveryView,
+    OrderTrackingSnapshot,
     RestaurantReadyResponse,
+    TrackingTimelineStep,
 )
-from app.delivery.simulator import midpoint_coordinates
+from app.delivery.simulator import (
+    compute_dynamic_eta,
+    estimate_route_progress,
+    interpolate_coordinates,
+    next_transit_fraction,
+)
+from app.payments.service import get_primary_payment_for_order
 
 
 def _is_postgres(session: Session) -> bool:
@@ -44,6 +53,22 @@ def _partner_view(partner: DeliveryPartner) -> DeliveryPartnerView:
         is_demo=partner.is_demo,
         updated_at=partner.updated_at,
     )
+
+
+def _compute_progress_percent(delivery: Delivery) -> int:
+    if delivery.status == "DELIVERED":
+        return 100
+    if delivery.status != "IN_TRANSIT" or delivery.partner is None:
+        return 0
+    frac = estimate_route_progress(
+        delivery.pickup_latitude,
+        delivery.pickup_longitude,
+        delivery.destination_latitude,
+        delivery.destination_longitude,
+        delivery.partner.current_latitude,
+        delivery.partner.current_longitude,
+    )
+    return int(round(max(0.0, min(1.0, frac)) * 100))
 
 
 def _delivery_view(delivery: Delivery, *, order: Order | None = None) -> DeliveryView:
@@ -71,6 +96,7 @@ def _delivery_view(delivery: Delivery, *, order: Order | None = None) -> Deliver
             else None
         ),
         estimated_delivery_time=delivery.estimated_delivery_time,
+        progress_percent=_compute_progress_percent(delivery),
         assigned_at=delivery.assigned_at,
         picked_up_at=delivery.picked_up_at,
         in_transit_at=delivery.in_transit_at,
@@ -257,6 +283,7 @@ def mark_order_ready_and_assign(
                 delivery.updated_at = now
 
         session.commit()
+        tracking_bus.publish(order.id, "order_ready")
     except CommerceError:
         session.rollback()
         raise
@@ -379,6 +406,7 @@ def assign_delivery_partner(
         )  # type: ignore[assignment]
         delivery.updated_at = now
         session.commit()
+        tracking_bus.publish(order.id, "partner_assigned")
     except CommerceError:
         session.rollback()
         raise
@@ -457,6 +485,7 @@ def pickup_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
             partner.current_longitude = delivery.pickup_longitude
             partner.updated_at = now
         session.commit()
+        tracking_bus.publish(order.id, "delivery_picked_up")
     except CommerceError:
         session.rollback()
         raise
@@ -472,7 +501,7 @@ def pickup_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
 
 
 def start_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
-    """Move a PICKED_UP delivery into IN_TRANSIT and its order to OUT_FOR_DELIVERY."""
+    """Move a PICKED_UP delivery into IN_TRANSIT at deterministic 25% route progress."""
     try:
         delivery, order = _load_delivery_for_transition(session, delivery_id)
         if delivery.status == "IN_TRANSIT":
@@ -500,17 +529,78 @@ def start_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
 
         partner = session.get(DeliveryPartner, delivery.delivery_partner_id)
         if partner is not None:
-            mid_lat, mid_lng = midpoint_coordinates(
+            start_lat, start_lng = interpolate_coordinates(
                 delivery.pickup_latitude,
                 delivery.pickup_longitude,
                 delivery.destination_latitude,
                 delivery.destination_longitude,
+                0.25,
             )
             partner.status = "ON_DELIVERY"
-            partner.current_latitude = mid_lat
-            partner.current_longitude = mid_lng
+            partner.current_latitude = start_lat
+            partner.current_longitude = start_lng
             partner.updated_at = now
         session.commit()
+        tracking_bus.publish(order.id, "delivery_in_transit")
+    except CommerceError:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        raise
+
+    loaded = session.scalar(
+        select(Delivery).options(joinedload(Delivery.partner)).where(Delivery.id == delivery_id)
+    )
+    assert loaded is not None
+    return _delivery_view(loaded, order=order)
+
+
+def advance_delivery_location(
+    session: Session, delivery_id: uuid.UUID, settings: Settings
+) -> DeliveryView:
+    """Deterministically advance an IN_TRANSIT partner forward (+25%, capped at 90% until complete)."""
+    try:
+        delivery, order = _load_delivery_for_transition(session, delivery_id)
+        if delivery.status != "IN_TRANSIT" or not delivery.delivery_partner_id:
+            raise CommerceError(
+                "INVALID_DELIVERY_STATE",
+                f"Simulated movement is only available while IN_TRANSIT (current: '{delivery.status}').",
+                status_code=409,
+            )
+        partner = session.get(DeliveryPartner, delivery.delivery_partner_id)
+        if partner is None:
+            raise CommerceError("NOT_FOUND", "Assigned delivery partner not found.", status_code=404)
+
+        cur_progress = estimate_route_progress(
+            delivery.pickup_latitude,
+            delivery.pickup_longitude,
+            delivery.destination_latitude,
+            delivery.destination_longitude,
+            partner.current_latitude,
+            partner.current_longitude,
+        )
+        next_frac = next_transit_fraction(cur_progress)
+        new_lat, new_lng = interpolate_coordinates(
+            delivery.pickup_latitude,
+            delivery.pickup_longitude,
+            delivery.destination_latitude,
+            delivery.destination_longitude,
+            next_frac,
+        )
+        now = utc_now()
+        partner.current_latitude = new_lat
+        partner.current_longitude = new_lng
+        partner.updated_at = now
+        rem_km = haversine_km(
+            new_lat, new_lng, delivery.destination_latitude, delivery.destination_longitude
+        )
+        delivery.estimated_delivery_time = _compute_eta_timestamp(
+            distance_to_dest_km=rem_km, settings=settings, now=now
+        )  # type: ignore[assignment]
+        delivery.updated_at = now
+        session.commit()
+        tracking_bus.publish(order.id, "location_update")
     except CommerceError:
         session.rollback()
         raise
@@ -559,6 +649,7 @@ def complete_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
             partner.current_longitude = delivery.destination_longitude
             partner.updated_at = now
         session.commit()
+        tracking_bus.publish(order.id, "delivery_completed")
     except CommerceError:
         session.rollback()
         raise
@@ -607,6 +698,7 @@ def get_delivery_tracking(
     session: Session,
     delivery_id: uuid.UUID,
     user: User,
+    settings: Settings | None = None,
 ) -> DeliveryTrackingView:
     """Return delivery tracking details with simulated coordinates marked explicitly as demo."""
     delivery = session.scalar(
@@ -622,13 +714,28 @@ def get_delivery_tracking(
     _authorize_delivery_access(delivery, order, user)
 
     partner = delivery.partner
+    speed = settings.assumed_delivery_speed_kmh if settings is not None else 22.0
+    eta_min, eta_max, rem_km, eta_label = compute_dynamic_eta(
+        order_status=order.status,
+        delivery_status=delivery.status,
+        pickup_lat=delivery.pickup_latitude,
+        pickup_lng=delivery.pickup_longitude,
+        dest_lat=delivery.destination_latitude,
+        dest_lng=delivery.destination_longitude,
+        partner_lat=partner.current_latitude if partner else None,
+        partner_lng=partner.current_longitude if partner else None,
+        base_eta_minutes=order.eta_minutes,
+        speed_kmh=speed,
+    )
+    # Do not expose personal phone numbers unnecessarily to customers.
+    show_phone = user.role in {"delivery_operator", "restaurant_operator"}
     return DeliveryTrackingView(
         delivery_id=delivery.id,
         order_id=order.id,
         order_status=order.status,
         delivery_status=delivery.status,  # type: ignore[arg-type]
         partner_name=partner.name if partner else None,
-        partner_phone=partner.phone if partner else None,
+        partner_phone=(partner.phone if (partner and show_phone) else None),
         partner_vehicle=partner.vehicle_type if partner else None,  # type: ignore[arg-type]
         simulated_latitude=partner.current_latitude if partner else None,
         simulated_longitude=partner.current_longitude if partner else None,
@@ -636,6 +743,11 @@ def get_delivery_tracking(
         pickup_longitude=delivery.pickup_longitude,
         destination_latitude=delivery.destination_latitude,
         destination_longitude=delivery.destination_longitude,
+        progress_percent=_compute_progress_percent(delivery),
+        remaining_distance_km=rem_km,
+        eta_min_minutes=eta_min,
+        eta_max_minutes=eta_max,
+        eta_label=eta_label,
         estimated_delivery_time=delivery.estimated_delivery_time,
         assigned_at=delivery.assigned_at,
         picked_up_at=delivery.picked_up_at,
@@ -643,6 +755,213 @@ def get_delivery_tracking(
         delivered_at=delivery.delivered_at,
         is_demo=True,
         note="Simulated demo delivery coordinates (not live GPS).",
+    )
+
+
+def _build_eight_stage_timeline(
+    order: Order, delivery: Delivery | None
+) -> list[TrackingTimelineStep]:
+    """Build honest 8-stage customer timeline from authoritative Order + Delivery rows."""
+    order_status = order.status
+    del_status = delivery.status if delivery is not None else None
+
+    stages: list[tuple[str, str, bool, object | None]] = [
+        ("PLACED", "Order placed", True, order.created_at),
+        (
+            "ACCEPTED",
+            "Restaurant accepted",
+            order_status
+            in {"ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "DELIVERED"},
+            None,
+        ),
+        (
+            "PREPARING",
+            "Preparing",
+            order_status in {"PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "DELIVERED"},
+            None,
+        ),
+        (
+            "READY_FOR_PICKUP",
+            "Ready for pickup",
+            order_status in {"READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "DELIVERED"},
+            None,
+        ),
+        (
+            "PARTNER_ASSIGNED",
+            "Delivery partner assigned",
+            del_status in {"ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED"},
+            delivery.assigned_at if delivery else None,
+        ),
+        (
+            "PICKED_UP",
+            "Picked up",
+            del_status in {"PICKED_UP", "IN_TRANSIT", "DELIVERED"},
+            delivery.picked_up_at if delivery else None,
+        ),
+        (
+            "IN_TRANSIT",
+            "On the way",
+            order_status in {"OUT_FOR_DELIVERY", "DELIVERED"}
+            or del_status in {"IN_TRANSIT", "DELIVERED"},
+            delivery.in_transit_at if delivery else None,
+        ),
+        (
+            "DELIVERED",
+            "Delivered",
+            order_status == "DELIVERED" or del_status == "DELIVERED",
+            delivery.delivered_at if delivery else None,
+        ),
+    ]
+
+    if order_status in {"REJECTED", "CANCELLED"}:
+        return [
+            TrackingTimelineStep(key="PLACED", label="Order placed", state="completed", timestamp=order.created_at),
+            TrackingTimelineStep(
+                key=order_status,  # type: ignore[arg-type]
+                label="Rejected by restaurant" if order_status == "REJECTED" else "Cancelled",
+                state="terminal",
+                timestamp=order.rejected_at if order_status == "REJECTED" else order.cancelled_at,
+            ),
+        ]
+
+    last_completed_idx = -1
+    for idx, (_key, _label, done, _ts) in enumerate(stages):
+        if done:
+            last_completed_idx = idx
+
+    result: list[TrackingTimelineStep] = []
+    for idx, (key, label, done, ts) in enumerate(stages):
+        if done:
+            state = "current" if (idx == last_completed_idx and order_status != "DELIVERED") else "completed"
+        else:
+            state = "pending"
+        result.append(
+            TrackingTimelineStep(
+                key=key,  # type: ignore[arg-type]
+                label=label,
+                state=state,  # type: ignore[arg-type]
+                timestamp=ts,  # type: ignore[arg-type]
+            )
+        )
+    return result
+
+
+def build_order_tracking_snapshot(
+    session: Session,
+    order_id: uuid.UUID,
+    user: User,
+    settings: Settings,
+) -> OrderTrackingSnapshot:
+    """Return complete authorized Order + Delivery tracking snapshot for any order state."""
+    order = session.scalar(
+        select(Order)
+        .options(joinedload(Order.items), joinedload(Order.restaurant))
+        .where(Order.id == order_id)
+    )
+    if order is None:
+        raise CommerceError("NOT_FOUND", "Order not found.", status_code=404)
+
+    allowed = (
+        user.role == "delivery_operator"
+        or (user.role == "restaurant_operator" and user.restaurant_id == order.restaurant_id)
+        or order.user_id == user.id
+    )
+    if not allowed:
+        raise CommerceError("NOT_FOUND", "Order not found.", status_code=404)
+
+    delivery = session.scalar(
+        select(Delivery).options(joinedload(Delivery.partner)).where(Delivery.order_id == order.id)
+    )
+    partner = delivery.partner if delivery is not None else None
+    payment = get_primary_payment_for_order(session, order.id)
+
+    pickup_lat = (
+        delivery.pickup_latitude
+        if delivery is not None
+        else (order.restaurant.latitude if order.restaurant else order.delivery_latitude)
+    )
+    pickup_lng = (
+        delivery.pickup_longitude
+        if delivery is not None
+        else (order.restaurant.longitude if order.restaurant else order.delivery_longitude)
+    )
+    sim_lat: float | None = None
+    sim_lng: float | None = None
+    progress_pct = 0
+    if delivery is not None and partner is not None:
+        sim_lat = partner.current_latitude
+        sim_lng = partner.current_longitude
+        progress_pct = _compute_progress_percent(delivery)
+
+    eta_min, eta_max, rem_km, eta_label = compute_dynamic_eta(
+        order_status=order.status,
+        delivery_status=delivery.status if delivery else None,
+        pickup_lat=pickup_lat,
+        pickup_lng=pickup_lng,
+        dest_lat=order.delivery_latitude,
+        dest_lng=order.delivery_longitude,
+        partner_lat=sim_lat,
+        partner_lng=sim_lng,
+        base_eta_minutes=order.eta_minutes,
+        speed_kmh=settings.assumed_delivery_speed_kmh,
+    )
+
+    from app.commerce.confirmation import money
+    from app.commerce.schemas import OrderItemView
+
+    latest_ts = order.updated_at
+    if delivery is not None and delivery.updated_at and delivery.updated_at > latest_ts:
+        latest_ts = delivery.updated_at
+
+    return OrderTrackingSnapshot(
+        order_id=order.id,
+        restaurant_id=order.restaurant_id,
+        restaurant_name=order.restaurant.name if order.restaurant else order.restaurant_id,
+        order_status=order.status,
+        payment_status=payment.status if payment else None,
+        is_paid=bool(
+            payment is not None and payment.status == "CAPTURED" and payment.signature_verified
+        ),
+        subtotal=money(order.subtotal),
+        delivery_fee=money(order.delivery_fee),
+        total=money(order.total),
+        currency="INR",
+        created_at=order.created_at,
+        updated_at=latest_ts,
+        cancellation_reason=order.cancel_reason,
+        rejection_reason=order.rejection_reason,
+        items=[
+            OrderItemView(
+                id=item.id,
+                dish_id=item.dish_id,
+                dish_name_snapshot=item.dish_name_snapshot,
+                unit_price_snapshot=money(item.unit_price_snapshot),
+                quantity=item.quantity,
+                line_total=money(item.line_total),
+                veg_type_snapshot=item.veg_type_snapshot,  # type: ignore[arg-type]
+                jain_friendly_snapshot=item.jain_friendly_snapshot,
+                allergens_snapshot=list(item.allergens_snapshot or []),
+            )
+            for item in order.items
+        ],
+        delivery_id=delivery.id if delivery else None,
+        delivery_status=delivery.status if delivery else None,  # type: ignore[arg-type]
+        partner_name=partner.name if partner else None,
+        partner_vehicle=partner.vehicle_type if partner else None,  # type: ignore[arg-type]
+        pickup_latitude=pickup_lat,
+        pickup_longitude=pickup_lng,
+        destination_latitude=order.delivery_latitude,
+        destination_longitude=order.delivery_longitude,
+        simulated_latitude=sim_lat,
+        simulated_longitude=sim_lng,
+        progress_percent=progress_pct,
+        remaining_distance_km=rem_km,
+        eta_min_minutes=eta_min,
+        eta_max_minutes=eta_max,
+        eta_label=eta_label,
+        estimated_delivery_time=delivery.estimated_delivery_time if delivery else None,
+        timeline=_build_eight_stage_timeline(order, delivery),
+        is_demo=True,
     )
 
 

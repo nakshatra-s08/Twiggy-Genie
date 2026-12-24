@@ -18,6 +18,7 @@ import { BrandMark } from "./components/BrandMark";
 import { CartPanel } from "./components/CartPanel";
 import { DeliveryDashboard } from "./components/DeliveryDashboard";
 import { MarkdownMessage } from "./components/MarkdownMessage";
+import { OrderTrackingPage } from "./components/OrderTrackingPage";
 import { ProfileModal } from "./components/ProfileModal";
 import { RestaurantDashboard } from "./components/RestaurantDashboard";
 import { ToolTimeline } from "./components/ToolTimeline";
@@ -636,6 +637,34 @@ export default function App() {
     }
   };
 
+  const handleReorder = async (orderId: string) => {
+    if (!token) return;
+    setBusyOrderId(orderId);
+    setCartError(null);
+    try {
+      const res = await api.reorderOrder(token, orderId);
+      setCart(res.cart);
+      clearPreviewState();
+      setRightTab("cart");
+      navigate("/");
+      if (res.skipped_items.length > 0) {
+        setCartError(
+          `Added ${res.added_count} item(s). Skipped: ${res.skipped_items
+            .map((s) => `${s.dish_name} (${s.reason})`)
+            .join("; ")}`
+        );
+      }
+    } catch (err) {
+      setCartError(
+        err instanceof ApiError
+          ? getCustomerErrorMessage(err.code, err.message)
+          : "Could not rebuild cart from past order."
+      );
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
   const handleAdvanceOrder = async (orderId: string) => {
     if (!token) return;
     setBusyOrderId(orderId);
@@ -687,6 +716,21 @@ export default function App() {
         user={user}
         onNavigate={navigate}
         onLogout={handleLogout}
+      />
+    );
+  }
+
+  const trackingMatch = pathname.match(/^\/orders\/([^/]+)\/tracking$/);
+  if (trackingMatch) {
+    return (
+      <OrderTrackingPage
+        token={token}
+        orderId={decodeURIComponent(trackingMatch[1])}
+        onBack={() => {
+          setRightTab("orders");
+          navigate("/");
+        }}
+        onReorder={(oid) => void handleReorder(oid)}
       />
     );
   }
@@ -1115,6 +1159,8 @@ export default function App() {
           onConfirmPlaceOrder={() => void handleConfirmPlaceOrder()}
           onCancelPreview={clearPreviewState}
           onPayOrder={(order) => void handlePayOrder(order)}
+          onTrackOrder={(id) => navigate(`/orders/${id}/tracking`)}
+          onReorder={(id) => void handleReorder(id)}
           onCancelOrder={(id) => void handleCancelOrder(id)}
           onAdvanceOrder={(id) => void handleAdvanceOrder(id)}
         />
@@ -1145,6 +1191,14 @@ export default function App() {
               onConfirmPlaceOrder={() => void handleConfirmPlaceOrder()}
               onCancelPreview={clearPreviewState}
               onPayOrder={(order) => void handlePayOrder(order)}
+              onTrackOrder={(id) => {
+                setMobileCartOpen(false);
+                navigate(`/orders/${id}/tracking`);
+              }}
+              onReorder={(id) => {
+                setMobileCartOpen(false);
+                void handleReorder(id);
+              }}
               onCancelOrder={(id) => void handleCancelOrder(id)}
               onAdvanceOrder={(id) => void handleAdvanceOrder(id)}
               onCloseMobile={() => setMobileCartOpen(false)}

@@ -42,6 +42,7 @@ from app.database.models import (
     UserProfile,
     utc_now,
 )
+from app.delivery.events import tracking_bus
 from app.delivery.models import Delivery
 from app.payments.service import get_primary_payment_for_order, has_verified_captured_payment
 
@@ -788,6 +789,7 @@ def cancel_order(
             delivery.status = "CANCELLED"
             delivery.updated_at = now
         session.commit()
+        tracking_bus.publish(order.id, "order_cancelled")
     except CommerceError:
         session.rollback()
         raise
@@ -855,6 +857,7 @@ def transition_order_status(
         order.status_updated_at = now
         order.updated_at = now
         session.commit()
+        tracking_bus.publish(order.id, f"order_{normalized_target.lower()}")
     except CommerceError:
         session.rollback()
         raise
@@ -1016,6 +1019,7 @@ def reject_restaurant_order(
             delivery.status = "CANCELLED"
             delivery.updated_at = now
         session.commit()
+        tracking_bus.publish(order.id, "order_rejected")
     except CommerceError:
         session.rollback()
         raise
@@ -1048,3 +1052,62 @@ def prepare_restaurant_order(
     if order.status == "PREPARING":
         return build_order_view(order, session=session)
     return transition_order_status(session, order_id, "PREPARING")
+
+
+def reorder_into_fresh_cart(
+    session: Session,
+    user_id: uuid.UUID,
+    order_id: uuid.UUID,
+    settings: Settings,
+):
+    """Rebuild a fresh active cart from a past order through full commerce guardrails.
+
+    Never reuses old confirmation tokens, prices, or payment records.
+    """
+    from app.commerce.cart import add_to_cart, view_cart
+    from app.delivery.schemas import ReorderResult, SkippedReorderItem
+
+    order = session.scalar(
+        select(Order)
+        .options(joinedload(Order.items), joinedload(Order.restaurant))
+        .where(Order.id == order_id, Order.user_id == user_id)
+    )
+    if order is None:
+        raise CommerceError("NOT_FOUND", "Order not found", status_code=404)
+
+    added_count = 0
+    skipped: list[SkippedReorderItem] = []
+    replace_next = True  # Fresh cart for reorder
+
+    for item in order.items:
+        if not item.dish_id:
+            skipped.append(
+                SkippedReorderItem(
+                    dish_id=None,
+                    dish_name=item.dish_name_snapshot,
+                    reason="Dish is no longer available in the catalogue.",
+                )
+            )
+            continue
+        try:
+            add_to_cart(
+                session,
+                user_id,
+                settings,
+                dish_id=item.dish_id,
+                quantity=min(50, max(1, item.quantity)),
+                replace_cart=replace_next,
+            )
+            added_count += 1
+            replace_next = False
+        except CommerceError as exc:
+            skipped.append(
+                SkippedReorderItem(
+                    dish_id=item.dish_id,
+                    dish_name=item.dish_name_snapshot,
+                    reason=exc.message,
+                )
+            )
+
+    fresh_cart = view_cart(session, user_id, settings)
+    return ReorderResult(cart=fresh_cart, added_count=added_count, skipped_items=skipped)

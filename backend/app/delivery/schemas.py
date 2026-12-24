@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 schemas for restaurant operations and delivery APIs."""
+"""Strict Pydantic v2 schemas for restaurant operations, delivery, and live tracking APIs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.commerce.schemas import OrderView
+from app.commerce.schemas import CartView, OrderItemView, OrderView
 
 PartnerStatusType = Literal["AVAILABLE", "ASSIGNED", "ON_DELIVERY", "OFFLINE"]
 PartnerVehicleType = Literal["bicycle", "scooter", "ev_bike", "motorcycle"]
@@ -22,6 +22,18 @@ DeliveryStatusType = Literal[
     "CANCELLED",
 ]
 RestaurantOrderCategory = Literal["new", "preparing", "ready", "completed", "rejected"]
+TrackingStageKey = Literal[
+    "PLACED",
+    "ACCEPTED",
+    "PREPARING",
+    "READY_FOR_PICKUP",
+    "PARTNER_ASSIGNED",
+    "PICKED_UP",
+    "IN_TRANSIT",
+    "DELIVERED",
+    "REJECTED",
+    "CANCELLED",
+]
 
 
 class DeliveryPartnerView(BaseModel):
@@ -58,6 +70,7 @@ class DeliveryView(BaseModel):
     destination_longitude: float
     distance_km: Decimal | None = None
     estimated_delivery_time: datetime | None = None
+    progress_percent: int = 0
     assigned_at: datetime | None = None
     picked_up_at: datetime | None = None
     in_transit_at: datetime | None = None
@@ -81,6 +94,11 @@ class DeliveryTrackingView(BaseModel):
     pickup_longitude: float
     destination_latitude: float
     destination_longitude: float
+    progress_percent: int = 0
+    remaining_distance_km: Decimal | None = None
+    eta_min_minutes: int | None = None
+    eta_max_minutes: int | None = None
+    eta_label: str | None = None
     estimated_delivery_time: datetime | None = None
     assigned_at: datetime | None = None
     picked_up_at: datetime | None = None
@@ -88,6 +106,64 @@ class DeliveryTrackingView(BaseModel):
     delivered_at: datetime | None = None
     is_demo: bool = True
     note: str
+
+
+class TrackingTimelineStep(BaseModel):
+    key: TrackingStageKey
+    label: str
+    state: Literal["completed", "current", "pending", "terminal"]
+    timestamp: datetime | None = None
+
+
+class OrderTrackingSnapshot(BaseModel):
+    """Authoritative customer-safe tracking snapshot (used by REST & SSE stream)."""
+
+    order_id: uuid.UUID
+    restaurant_id: str
+    restaurant_name: str
+    order_status: str
+    payment_status: str | None = None
+    is_paid: bool = False
+    subtotal: Decimal
+    delivery_fee: Decimal
+    total: Decimal
+    currency: str = "INR"
+    created_at: datetime
+    updated_at: datetime
+    cancellation_reason: str | None = None
+    rejection_reason: str | None = None
+    items: list[OrderItemView]
+    delivery_id: uuid.UUID | None = None
+    delivery_status: DeliveryStatusType | None = None
+    partner_name: str | None = None
+    partner_vehicle: PartnerVehicleType | None = None
+    pickup_latitude: float
+    pickup_longitude: float
+    destination_latitude: float
+    destination_longitude: float
+    simulated_latitude: float | None = None
+    simulated_longitude: float | None = None
+    progress_percent: int = 0
+    remaining_distance_km: Decimal | None = None
+    eta_min_minutes: int | None = None
+    eta_max_minutes: int | None = None
+    eta_label: str
+    estimated_delivery_time: datetime | None = None
+    timeline: list[TrackingTimelineStep]
+    is_demo: bool = True
+    simulation_disclosure: str = "Simulated demo delivery coordinates — not live GPS tracking."
+
+
+class SkippedReorderItem(BaseModel):
+    dish_id: str | None = None
+    dish_name: str
+    reason: str
+
+
+class ReorderResult(BaseModel):
+    cart: CartView
+    added_count: int
+    skipped_items: list[SkippedReorderItem] = Field(default_factory=list)
 
 
 class RejectOrderRequest(BaseModel):

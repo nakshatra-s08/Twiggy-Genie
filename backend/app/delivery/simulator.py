@@ -1,10 +1,14 @@
-"""Deterministic demo delivery partner pool and simulated coordinate helpers."""
+"""Deterministic demo delivery partner pool, simulated route movement, and dynamic ETA."""
 
 from __future__ import annotations
+
+import math
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.commerce.eta import haversine_km
 from app.delivery.models import DeliveryPartner
 
 # Deterministic demo pool: 12 synthetic delivery partners (2 per supported city).
@@ -126,12 +130,14 @@ SEED_DELIVERY_PARTNERS: tuple[dict[str, object], ...] = (
     },
 )
 
+TRANSIT_STEP_FRACTION = 0.25
+MAX_IN_TRANSIT_FRACTION = 0.90
+
 
 def seed_demo_delivery_partners(
     session: Session, *, reset_status: bool = False
 ) -> int:
     """Idempotently upsert the 12 deterministic demo delivery partners."""
-    count = 0
     for spec in SEED_DELIVERY_PARTNERS:
         pid = str(spec["id"])
         existing = session.get(DeliveryPartner, pid)
@@ -149,21 +155,105 @@ def seed_demo_delivery_partners(
                     is_demo=True,
                 )
             )
-            count += 1
         elif reset_status:
             existing.status = "AVAILABLE"
             existing.current_latitude = float(spec["current_latitude"])  # type: ignore[arg-type]
             existing.current_longitude = float(spec["current_longitude"])  # type: ignore[arg-type]
-            count += 1
     session.commit()
     return session.query(DeliveryPartner).count()
+
+
+def interpolate_coordinates(
+    lat1: float, lng1: float, lat2: float, lng2: float, fraction: float
+) -> tuple[float, float]:
+    """Deterministically interpolate between two coordinates, clamped strictly to [0, 1]."""
+    t = max(0.0, min(1.0, float(fraction)))
+    lat = lat1 + (lat2 - lat1) * t
+    lng = lng1 + (lng2 - lng1) * t
+    return (round(lat, 6), round(lng, 6))
 
 
 def midpoint_coordinates(
     lat1: float, lng1: float, lat2: float, lng2: float
 ) -> tuple[float, float]:
-    """Deterministic halfway point used when a delivery simulator enters transit."""
-    return ((lat1 + lat2) / 2.0, (lng1 + lng2) / 2.0)
+    """Deterministic halfway point helper."""
+    return interpolate_coordinates(lat1, lng1, lat2, lng2, 0.5)
+
+
+def estimate_route_progress(
+    pickup_lat: float,
+    pickup_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    current_lat: float,
+    current_lng: float,
+) -> float:
+    """Project current point onto pickup->destination segment, returning fraction in [0, 1]."""
+    vx = dest_lat - pickup_lat
+    vy = dest_lng - pickup_lng
+    denom = vx * vx + vy * vy
+    if denom <= 1e-12:
+        return 1.0
+    wx = current_lat - pickup_lat
+    wy = current_lng - pickup_lng
+    proj = (wx * vx + wy * vy) / denom
+    return max(0.0, min(1.0, proj))
+
+
+def next_transit_fraction(current_progress: float) -> float:
+    """Compute next monotonic IN_TRANSIT fraction (strictly forward, capped below 1.0)."""
+    base = max(0.0, min(MAX_IN_TRANSIT_FRACTION, current_progress))
+    # Snap with 0.01 tolerance to absorb 6-decimal coordinate rounding (0.25 -> 0.50 -> 0.75 -> 0.90).
+    next_step = round((math.floor(base / TRANSIT_STEP_FRACTION + 0.01) + 1) * TRANSIT_STEP_FRACTION, 2)
+    if next_step <= base + 1e-4:
+        next_step = base + TRANSIT_STEP_FRACTION
+    return min(MAX_IN_TRANSIT_FRACTION, round(next_step, 2))
+
+
+def compute_dynamic_eta(
+    *,
+    order_status: str,
+    delivery_status: str | None,
+    pickup_lat: float,
+    pickup_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    partner_lat: float | None,
+    partner_lng: float | None,
+    base_eta_minutes: int,
+    speed_kmh: float,
+) -> tuple[int | None, int | None, Decimal | None, str]:
+    """Compute honest non-negative simulated ETA range and remaining distance."""
+    if order_status == "DELIVERED" or delivery_status == "DELIVERED":
+        return (0, 0, Decimal("0.00"), "Delivered")
+    if order_status in {"CANCELLED", "REJECTED"} or delivery_status == "CANCELLED":
+        return (None, None, None, "Order ended")
+
+    speed = max(1.0, float(speed_kmh))
+    route_km = haversine_km(pickup_lat, pickup_lng, dest_lat, dest_lng)
+
+    if delivery_status == "IN_TRANSIT" and partner_lat is not None and partner_lng is not None:
+        rem_km = haversine_km(partner_lat, partner_lng, dest_lat, dest_lng)
+        travel = max(1, math.ceil((rem_km / speed) * 60.0))
+        low = max(1, travel)
+        high = low + 4
+        return (low, high, Decimal(str(rem_km)).quantize(Decimal("0.01")), f"~{low}–{high} min (simulated)")
+
+    if order_status == "READY_FOR_PICKUP" or delivery_status in {
+        "PENDING_ASSIGNMENT",
+        "ASSIGNED",
+        "PICKED_UP",
+    }:
+        travel = max(1, math.ceil((route_km / speed) * 60.0))
+        low = max(1, travel + 1)
+        high = low + 5
+        return (low, high, Decimal(str(route_km)).quantize(Decimal("0.01")), f"~{low}–{high} min (simulated)")
+
+    # PLACED / ACCEPTED / PREPARING: base order ETA with realistic prep range.
+    safe_base = max(1, int(base_eta_minutes))
+    low = max(1, safe_base - 2)
+    high = safe_base + 5
+    return (low, high, Decimal(str(route_km)).quantize(Decimal("0.01")), f"~{low}–{high} min (simulated)")
 
 
 def reset_all_demo_partners(session: Session) -> int:

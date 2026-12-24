@@ -9,8 +9,10 @@ import type {
   DeliveryView,
   DietType,
   OrderPreviewView,
+  OrderTrackingSnapshot,
   OrderView,
   PaymentView,
+  ReorderResult,
   RestaurantOrderCategory,
   RestaurantReadyResponse,
   SSEHandlers,
@@ -249,9 +251,119 @@ export const api = {
   startDelivery: (token: string, deliveryId: string) =>
     request<DeliveryView>(`/api/deliveries/${deliveryId}/start`, token, { method: "POST" }),
 
+  advanceDeliveryLocation: (token: string, deliveryId: string) =>
+    request<DeliveryView>(`/api/deliveries/${deliveryId}/advance-location`, token, {
+      method: "POST",
+    }),
+
   completeDelivery: (token: string, deliveryId: string) =>
     request<DeliveryView>(`/api/deliveries/${deliveryId}/complete`, token, { method: "POST" }),
+
+  // Customer live tracking & safe reorder (Phase 8)
+  getOrderTracking: (token: string, orderId: string) =>
+    request<OrderTrackingSnapshot>(`/api/orders/${orderId}/tracking`, token),
+
+  reorderOrder: (token: string, orderId: string) =>
+    request<ReorderResult>(`/api/orders/${orderId}/reorder`, token, { method: "POST" }),
 };
+
+export async function subscribeOrderTrackingStream(
+  token: string,
+  orderId: string,
+  handlers: {
+    onSnapshot: (snapshot: OrderTrackingSnapshot, eventId: string) => void;
+    onConnectionChange?: (state: "connecting" | "live" | "reconnecting" | "closed") => void;
+  },
+  signal: AbortSignal
+): Promise<void> {
+  const seenEventIds = new Set<string>();
+  let attempt = 0;
+
+  while (!signal.aborted) {
+    handlers.onConnectionChange?.(attempt === 0 ? "connecting" : "reconnecting");
+    try {
+      const resp = await fetch(`${API_BASE}/api/orders/${orderId}/events`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "text/event-stream",
+        },
+        signal,
+      });
+      if (resp.status === 401 || resp.status === 403 || resp.status === 404) {
+        handlers.onConnectionChange?.("closed");
+        return;
+      }
+      if (!resp.ok || !resp.body) {
+        throw new Error(`Stream unavailable (${resp.status})`);
+      }
+
+      attempt = 0;
+      handlers.onConnectionChange?.("live");
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let terminalReached = false;
+
+      const handleFrame = (frame: string) => {
+        let id = "";
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of frame.split("\n")) {
+          if (line.startsWith(":")) continue;
+          if (line.startsWith("id:")) id = line.slice(3).trim();
+          else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (!dataLines.length) return;
+        if (eventName !== "snapshot" && eventName !== "tracking") return;
+        if (eventName === "tracking" && id && seenEventIds.has(id)) return;
+        if (eventName === "tracking" && id) seenEventIds.add(id);
+        try {
+          const parsed = JSON.parse(dataLines.join("\n")) as OrderTrackingSnapshot;
+          handlers.onSnapshot(parsed, id);
+          if (["DELIVERED", "CANCELLED", "REJECTED"].includes(parsed.order_status)) {
+            terminalReached = true;
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      };
+
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sep = buffer.indexOf("\n\n");
+        while (sep !== -1) {
+          const frame = buffer.slice(0, sep).trim();
+          buffer = buffer.slice(sep + 2);
+          if (frame) handleFrame(frame);
+          sep = buffer.indexOf("\n\n");
+        }
+        if (terminalReached) {
+          handlers.onConnectionChange?.("closed");
+          return;
+        }
+      }
+    } catch {
+      if (signal.aborted) break;
+    }
+
+    if (signal.aborted) break;
+    attempt += 1;
+    const delayMs = Math.min(10000, 1000 * 2 ** Math.min(attempt - 1, 3));
+    handlers.onConnectionChange?.("reconnecting");
+    await new Promise((resolve) => {
+      const timer = window.setTimeout(resolve, delayMs);
+      signal.addEventListener("abort", () => {
+        window.clearTimeout(timer);
+        resolve(undefined);
+      }, { once: true });
+    });
+  }
+  handlers.onConnectionChange?.("closed");
+}
 
 export async function streamAgentMessage(
   token: string,

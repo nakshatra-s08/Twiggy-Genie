@@ -19,6 +19,7 @@ from app.delivery.schemas import (
     DeliveryView,
 )
 from app.delivery.service import (
+    advance_delivery_location,
     assign_delivery_partner,
     complete_delivery,
     get_delivery_for_user,
@@ -78,8 +79,9 @@ def read_delivery_tracking(
     delivery_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> DeliveryTrackingView:
-    return get_delivery_tracking(db, delivery_id, current_user)
+    return get_delivery_tracking(db, delivery_id, current_user, settings=settings)
 
 
 @router.post(
@@ -122,6 +124,20 @@ def start_transit(
     db: Session = Depends(get_db),
 ) -> DeliveryView:
     return start_delivery(db, delivery_id)
+
+
+@router.post(
+    "/{delivery_id}/advance-location",
+    response_model=DeliveryView,
+    summary="Deterministically advance simulated partner coordinates forward (+25%, capped at 90%)",
+)
+def advance_transit_location(
+    delivery_id: uuid.UUID,
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> DeliveryView:
+    return advance_delivery_location(db, delivery_id, settings)
 
 
 @router.post(
