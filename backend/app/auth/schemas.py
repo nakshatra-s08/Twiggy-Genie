@@ -106,6 +106,8 @@ class UserResponse(BaseModel):
     id: uuid.UUID
     email: str
     full_name: str
+    role: Literal["customer", "restaurant_operator", "delivery_operator"] = "customer"
+    restaurant_id: str | None = None
     is_active: bool
     created_at: datetime
     updated_at: datetime

@@ -42,12 +42,14 @@ from app.database.models import (
     UserProfile,
     utc_now,
 )
+from app.delivery.models import Delivery
 from app.payments.service import get_primary_payment_for_order, has_verified_captured_payment
 
 ORDER_LIFECYCLE_SEQUENCE: tuple[str, ...] = (
     "PLACED",
     "ACCEPTED",
     "PREPARING",
+    "READY_FOR_PICKUP",
     "OUT_FOR_DELIVERY",
     "DELIVERED",
 )
@@ -55,7 +57,8 @@ ORDER_LIFECYCLE_SEQUENCE: tuple[str, ...] = (
 NEXT_STATUS_MAP: dict[str, str] = {
     "PLACED": "ACCEPTED",
     "ACCEPTED": "PREPARING",
-    "PREPARING": "OUT_FOR_DELIVERY",
+    "PREPARING": "READY_FOR_PICKUP",
+    "READY_FOR_PICKUP": "OUT_FOR_DELIVERY",
     "OUT_FOR_DELIVERY": "DELIVERED",
 }
 
@@ -452,6 +455,11 @@ def _build_timeline(status: str) -> list[OrderTimelineStep]:
             OrderTimelineStep(status="PLACED", reached=True),
             OrderTimelineStep(status="CANCELLED", reached=True),
         ]
+    if status == "REJECTED":
+        return [
+            OrderTimelineStep(status="PLACED", reached=True),
+            OrderTimelineStep(status="REJECTED", reached=True),
+        ]
     current_idx = ORDER_LIFECYCLE_SEQUENCE.index(status)
     return [
         OrderTimelineStep(status=step, reached=idx <= current_idx)  # type: ignore[arg-type]
@@ -464,6 +472,10 @@ def build_order_view(order: Order, *, session: Session | None = None) -> OrderVi
     payment_id: uuid.UUID | None = None
     payment_status: str | None = None
     is_paid = False
+    delivery_id: uuid.UUID | None = None
+    delivery_status: str | None = None
+    delivery_partner_name: str | None = None
+    delivery_partner_vehicle: str | None = None
     if session is not None:
         primary_payment = get_primary_payment_for_order(session, order.id)
         if primary_payment is not None:
@@ -473,6 +485,17 @@ def build_order_view(order: Order, *, session: Session | None = None) -> OrderVi
                 primary_payment.status == "CAPTURED"
                 and primary_payment.signature_verified is True
             )
+        delivery = session.scalar(
+            select(Delivery)
+            .options(joinedload(Delivery.partner))
+            .where(Delivery.order_id == order.id)
+        )
+        if delivery is not None:
+            delivery_id = delivery.id
+            delivery_status = delivery.status
+            if delivery.partner is not None:
+                delivery_partner_name = delivery.partner.name
+                delivery_partner_vehicle = delivery.partner.vehicle_type
     return OrderView(
         order_id=order.id,
         restaurant_id=order.restaurant_id,
@@ -506,10 +529,16 @@ def build_order_view(order: Order, *, session: Session | None = None) -> OrderVi
         status_updated_at=order.status_updated_at,
         cancelled_at=order.cancelled_at,
         cancel_reason=order.cancel_reason,
+        rejected_at=order.rejected_at,
+        rejection_reason=order.rejection_reason,
         created_at=order.created_at,
         payment_id=payment_id,
         payment_status=payment_status,  # type: ignore[arg-type]
         is_paid=is_paid,
+        delivery_id=delivery_id,
+        delivery_status=delivery_status,
+        delivery_partner_name=delivery_partner_name,
+        delivery_partner_vehicle=delivery_partner_vehicle,
     )
 
 
@@ -753,6 +782,11 @@ def cancel_order(
         order.cancel_reason = reason.strip() if (reason and reason.strip()) else None
         order.status_updated_at = now
         order.updated_at = now
+        # Ensure any pre-created delivery record is also cancelled.
+        delivery = session.scalar(select(Delivery).where(Delivery.order_id == order.id))
+        if delivery is not None and delivery.status in {"PENDING_ASSIGNMENT", "ASSIGNED"}:
+            delivery.status = "CANCELLED"
+            delivery.updated_at = now
         session.commit()
     except CommerceError:
         session.rollback()
@@ -858,3 +892,159 @@ def advance_order_status(
             status_code=409,
         )
     return transition_order_status(session, order_id, next_status, user_id=user_id)
+
+
+# --- Phase 7: Restaurant Operator Scoped Order Operations ---
+
+_RESTAURANT_CATEGORY_STATUSES: dict[str, tuple[str, ...]] = {
+    "new": ("PLACED",),
+    "preparing": ("ACCEPTED", "PREPARING"),
+    "ready": ("READY_FOR_PICKUP", "OUT_FOR_DELIVERY"),
+    "completed": ("DELIVERED",),
+    "rejected": ("REJECTED", "CANCELLED"),
+}
+
+
+def list_restaurant_orders(
+    session: Session,
+    restaurant_id: str,
+    *,
+    category: str | None = None,
+) -> OrderListResult:
+    """List orders strictly scoped to the authenticated operator's restaurant_id."""
+    stmt = (
+        select(Order)
+        .options(joinedload(Order.items), joinedload(Order.restaurant))
+        .where(Order.restaurant_id == restaurant_id)
+    )
+    if category:
+        allowed = _RESTAURANT_CATEGORY_STATUSES.get(category.strip().lower())
+        if allowed:
+            stmt = stmt.where(Order.status.in_(allowed))
+    stmt = stmt.order_by(Order.created_at.desc())
+    orders = list(session.scalars(stmt).unique().all())
+    return OrderListResult(
+        total=len(orders),
+        orders=[build_order_view(order, session=session) for order in orders],
+    )
+
+
+def get_restaurant_order(
+    session: Session,
+    restaurant_id: str,
+    order_id: uuid.UUID,
+) -> OrderView:
+    """Fetch a single order strictly owned by the operator's restaurant."""
+    order = session.scalar(
+        select(Order)
+        .options(joinedload(Order.items), joinedload(Order.restaurant))
+        .where(Order.id == order_id, Order.restaurant_id == restaurant_id)
+    )
+    if order is None:
+        raise CommerceError("NOT_FOUND", "Order not found for this restaurant.", status_code=404)
+    return build_order_view(order, session=session)
+
+
+def accept_restaurant_order(
+    session: Session,
+    restaurant_id: str,
+    order_id: uuid.UUID,
+) -> OrderView:
+    """Accept a valid PAID order for the operator's restaurant (idempotent if already ACCEPTED)."""
+    order = session.scalar(
+        select(Order)
+        .options(joinedload(Order.items), joinedload(Order.restaurant))
+        .where(Order.id == order_id, Order.restaurant_id == restaurant_id)
+    )
+    if order is None:
+        raise CommerceError("NOT_FOUND", "Order not found for this restaurant.", status_code=404)
+    if order.status == "ACCEPTED":
+        return build_order_view(order, session=session)
+    # Reuses transition_order_status so Phase 6 PAYMENT_REQUIRED gate cannot be bypassed.
+    return transition_order_status(session, order_id, "ACCEPTED")
+
+
+def reject_restaurant_order(
+    session: Session,
+    restaurant_id: str,
+    order_id: uuid.UUID,
+    *,
+    reason: str,
+) -> OrderView:
+    """Reject an eligible PLACED order owned by the operator's restaurant."""
+    cleaned_reason = reason.strip()
+    if len(cleaned_reason) < 2:
+        raise CommerceError(
+            "VALIDATION_ERROR", "A rejection reason is required.", status_code=422
+        )
+
+    try:
+        stmt = select(Order).where(Order.id == order_id, Order.restaurant_id == restaurant_id)
+        if _is_postgres(session):
+            stmt = stmt.with_for_update()
+        order = session.scalar(stmt)
+        if order is None:
+            raise CommerceError(
+                "NOT_FOUND", "Order not found for this restaurant.", status_code=404
+            )
+        if order.status == "REJECTED":
+            session.commit()
+            loaded = session.scalar(
+                select(Order)
+                .options(joinedload(Order.items), joinedload(Order.restaurant))
+                .where(Order.id == order.id)
+            )
+            assert loaded is not None
+            return build_order_view(loaded, session=session)
+
+        if order.status != "PLACED":
+            raise CommerceError(
+                "INVALID_STATUS_TRANSITION",
+                f"Order cannot be rejected while in status '{order.status}'.",
+                status_code=409,
+                details={"current_status": order.status},
+            )
+
+        now = utc_now()
+        order.status = "REJECTED"
+        order.rejected_at = now
+        order.rejection_reason = cleaned_reason
+        order.status_updated_at = now
+        order.updated_at = now
+        delivery = session.scalar(select(Delivery).where(Delivery.order_id == order.id))
+        if delivery is not None and delivery.status in {"PENDING_ASSIGNMENT", "ASSIGNED"}:
+            delivery.status = "CANCELLED"
+            delivery.updated_at = now
+        session.commit()
+    except CommerceError:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        raise
+
+    loaded = session.scalar(
+        select(Order)
+        .options(joinedload(Order.items), joinedload(Order.restaurant))
+        .where(Order.id == order.id)
+    )
+    assert loaded is not None
+    return build_order_view(loaded, session=session)
+
+
+def prepare_restaurant_order(
+    session: Session,
+    restaurant_id: str,
+    order_id: uuid.UUID,
+) -> OrderView:
+    """Move an ACCEPTED order into PREPARING (idempotent if already PREPARING)."""
+    order = session.scalar(
+        select(Order)
+        .options(joinedload(Order.items), joinedload(Order.restaurant))
+        .where(Order.id == order_id, Order.restaurant_id == restaurant_id)
+    )
+    if order is None:
+        raise CommerceError("NOT_FOUND", "Order not found for this restaurant.", status_code=404)
+    if order.status == "PREPARING":
+        return build_order_view(order, session=session)
+    return transition_order_status(session, order_id, "PREPARING")

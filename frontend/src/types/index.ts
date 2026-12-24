@@ -1,12 +1,30 @@
 export type DietType = "veg" | "nonveg" | "jain" | "eggetarian";
 export type VegType = "veg" | "egg" | "nonveg";
+export type UserRole = "customer" | "restaurant_operator" | "delivery_operator";
 export type OrderStatus =
   | "PLACED"
   | "ACCEPTED"
   | "PREPARING"
+  | "READY_FOR_PICKUP"
   | "OUT_FOR_DELIVERY"
   | "DELIVERED"
+  | "REJECTED"
   | "CANCELLED";
+export type PartnerStatus = "AVAILABLE" | "ASSIGNED" | "ON_DELIVERY" | "OFFLINE";
+export type PartnerVehicle = "bicycle" | "scooter" | "ev_bike" | "motorcycle";
+export type DeliveryStatus =
+  | "PENDING_ASSIGNMENT"
+  | "ASSIGNED"
+  | "PICKED_UP"
+  | "IN_TRANSIT"
+  | "DELIVERED"
+  | "CANCELLED";
+export type RestaurantOrderCategory =
+  | "new"
+  | "preparing"
+  | "ready"
+  | "completed"
+  | "rejected";
 export type PaymentStatus =
   | "CREATED"
   | "PENDING"
@@ -19,6 +37,8 @@ export interface User {
   id: string;
   email: string;
   full_name: string;
+  role?: UserRole;
+  restaurant_id?: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -184,10 +204,71 @@ export interface OrderView {
   status_updated_at: string;
   cancelled_at: string | null;
   cancel_reason: string | null;
+  rejected_at?: string | null;
+  rejection_reason?: string | null;
   created_at: string;
   payment_id?: string | null;
   payment_status?: PaymentStatus | null;
   is_paid?: boolean;
+  delivery_id?: string | null;
+  delivery_status?: DeliveryStatus | null;
+  delivery_partner_name?: string | null;
+  delivery_partner_vehicle?: PartnerVehicle | null;
+}
+
+export interface DeliveryPartnerView {
+  id: string;
+  name: string;
+  phone: string;
+  vehicle_type: PartnerVehicle;
+  city: string;
+  status: PartnerStatus;
+  current_latitude: number;
+  current_longitude: number;
+  is_demo: boolean;
+  updated_at: string;
+}
+
+export interface DeliveryView {
+  id: string;
+  order_id: string;
+  restaurant_id: string | null;
+  restaurant_name: string | null;
+  order_status: string | null;
+  delivery_city: string | null;
+  delivery_address: string | null;
+  delivery_partner_id: string | null;
+  partner: DeliveryPartnerView | null;
+  status: DeliveryStatus;
+  pickup_latitude: number;
+  pickup_longitude: number;
+  destination_latitude: number;
+  destination_longitude: number;
+  distance_km: string | null;
+  estimated_delivery_time: string | null;
+  assigned_at: string | null;
+  picked_up_at: string | null;
+  in_transit_at: string | null;
+  delivered_at: string | null;
+  is_demo: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RestaurantReadyResponse {
+  order: OrderView;
+  delivery: DeliveryView;
+  assignment_pending: boolean;
+  message: string;
+}
+
+export interface DeliveryDashboardResponse {
+  partners: DeliveryPartnerView[];
+  deliveries: DeliveryView[];
+  pending_assignments: DeliveryView[];
+  active_deliveries: DeliveryView[];
+  completed_deliveries: DeliveryView[];
+  is_demo: boolean;
 }
 
 export interface CreatePaymentResponse {

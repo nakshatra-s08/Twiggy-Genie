@@ -782,8 +782,8 @@ def test_order_lifecycle_cancellation_and_snapshots(
     user_clean_db.commit()
     user_clean_db.expire_all()
 
-    # Valid transitions: PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED
-    for expected in ("ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"):
+    # Valid transitions: PLACED -> ACCEPTED -> PREPARING -> READY_FOR_PICKUP -> OUT_FOR_DELIVERY -> DELIVERED
+    for expected in ("ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "DELIVERED"):
         adv = client.post(f"/api/orders/{o2_id}/advance", headers=_auth_header(tok_a))
         assert adv.status_code == 200
         assert adv.json()["status"] == expected

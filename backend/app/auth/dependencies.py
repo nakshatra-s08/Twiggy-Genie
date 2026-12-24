@@ -62,3 +62,27 @@ def get_optional_current_user(
     if credentials is None:
         return None
     return get_current_user(credentials=credentials, db=db, settings=settings)
+
+
+def require_restaurant_operator(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Require an authenticated restaurant operator linked to a specific restaurant."""
+    if current_user.role != "restaurant_operator" or not current_user.restaurant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Restaurant operator privileges required",
+        )
+    return current_user
+
+
+def require_delivery_operator(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Require an authenticated delivery operations user."""
+    if current_user.role != "delivery_operator":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Delivery operator privileges required",
+        )
+    return current_user

@@ -92,7 +92,19 @@ const ERROR_MESSAGES_BY_CODE: Record<string, string> = {
   ORDER_ALREADY_PAID:
     "This order has already been paid.",
   INVALID_ORDER_STATE:
-    "Payment is no longer available for this order.",
+    "This action is not available for the order's current status.",
+  INVALID_DELIVERY_STATE:
+    "This delivery step cannot be completed yet.",
+  INVALID_STATUS_TRANSITION:
+    "That status change is not allowed right now.",
+  NO_PARTNER_AVAILABLE:
+    "No delivery partner is currently available in this city.",
+  PARTNER_UNAVAILABLE:
+    "That delivery partner is currently unavailable.",
+  DELIVERY_ALREADY_ASSIGNED:
+    "This delivery already has a partner assigned.",
+  ASSIGNMENT_CONFLICT:
+    "A concurrent assignment occurred. Please refresh and retry.",
   PAYMENT_CONFLICT:
     "This payment is already being processed. Please refresh your order status.",
   RESTAURANT_NOT_FOUND:

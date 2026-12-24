@@ -52,8 +52,10 @@ _STATUS_PHRASES: dict[str, str] = {
     "PLACED": "Order placed",
     "ACCEPTED": "Accepted by restaurant",
     "PREPARING": "Being prepared",
+    "READY_FOR_PICKUP": "Ready for pickup",
     "OUT_FOR_DELIVERY": "On the way",
     "DELIVERED": "Delivered",
+    "REJECTED": "Rejected by restaurant",
     "CANCELLED": "Cancelled",
 }
 

@@ -31,12 +31,19 @@ from app.database.connection import Base
 SUPPORTED_DIETS: tuple[str, ...] = ("veg", "nonveg", "jain", "eggetarian")
 SUPPORTED_VEG_TYPES: tuple[str, ...] = ("veg", "egg", "nonveg")
 CART_STATUSES: tuple[str, ...] = ("ACTIVE", "CHECKED_OUT", "ABANDONED")
+SUPPORTED_ROLES: tuple[str, ...] = (
+    "customer",
+    "restaurant_operator",
+    "delivery_operator",
+)
 ORDER_STATUSES: tuple[str, ...] = (
     "PLACED",
     "ACCEPTED",
     "PREPARING",
+    "READY_FOR_PICKUP",
     "OUT_FOR_DELIVERY",
     "DELIVERED",
+    "REJECTED",
     "CANCELLED",
 )
 
@@ -53,11 +60,28 @@ class User(Base):
     """Registered user account (normal signup or isolated evaluation user)."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('customer', 'restaurant_operator', 'delivery_operator')",
+            name="ck_users_role",
+        ),
+        CheckConstraint(
+            "role != 'restaurant_operator' OR restaurant_id IS NOT NULL",
+            name="ck_users_operator_restaurant",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    role: Mapped[str] = mapped_column(String(24), default="customer", nullable=False)
+    restaurant_id: Mapped[str | None] = mapped_column(
+        String(10),
+        ForeignKey("restaurants.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_eval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -336,8 +360,8 @@ class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', "
-            "'DELIVERED', 'CANCELLED')",
+            "status IN ('PLACED', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', "
+            "'OUT_FOR_DELIVERY', 'DELIVERED', 'REJECTED', 'CANCELLED')",
             name="ck_orders_status",
         ),
         CheckConstraint("subtotal > 0", name="ck_orders_subtotal"),
@@ -389,6 +413,8 @@ class Order(Base):
     )
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )

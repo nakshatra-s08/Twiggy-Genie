@@ -16,8 +16,10 @@ import {
 import { AuthScreen } from "./components/AuthScreen";
 import { BrandMark } from "./components/BrandMark";
 import { CartPanel } from "./components/CartPanel";
+import { DeliveryDashboard } from "./components/DeliveryDashboard";
 import { MarkdownMessage } from "./components/MarkdownMessage";
 import { ProfileModal } from "./components/ProfileModal";
+import { RestaurantDashboard } from "./components/RestaurantDashboard";
 import { ToolTimeline } from "./components/ToolTimeline";
 import { api, ApiError, streamAgentMessage } from "./services/api";
 import { getCustomerErrorMessage } from "./utils/customerCopy";
@@ -52,9 +54,23 @@ function makeClientMsgId(): string {
 
 export default function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [bootstrapping, setBootstrapping] = useState<boolean>(!!token);
+
+  const navigate = useCallback((nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, "", nextPath);
+    }
+    setPathname(nextPath);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setPathname(window.location.pathname);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = localStorage.getItem(THEME_KEY);
@@ -170,6 +186,11 @@ export default function App() {
     setToken(auth.access_token);
     setUser(auth.user);
     setProfile(auth.profile);
+    if (auth.user.role === "restaurant_operator") {
+      navigate("/restaurant/dashboard");
+    } else if (auth.user.role === "delivery_operator") {
+      navigate("/delivery/dashboard");
+    }
   };
 
   const handleLogout = () => {
@@ -646,6 +667,28 @@ export default function App() {
 
   if (!token || !user || !profile) {
     return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  if (pathname === "/restaurant/dashboard") {
+    return (
+      <RestaurantDashboard
+        token={token}
+        user={user}
+        onNavigate={navigate}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (pathname === "/delivery/dashboard") {
+    return (
+      <DeliveryDashboard
+        token={token}
+        user={user}
+        onNavigate={navigate}
+        onLogout={handleLogout}
+      />
+    );
   }
 
   const cartItemCount = cart?.items.reduce((sum, i) => sum + i.quantity, 0) ?? 0;

@@ -5,10 +5,14 @@ import type {
   ConversationDetail,
   ConversationSummary,
   CreatePaymentResponse,
+  DeliveryDashboardResponse,
+  DeliveryView,
   DietType,
   OrderPreviewView,
   OrderView,
   PaymentView,
+  RestaurantOrderCategory,
+  RestaurantReadyResponse,
   SSEHandlers,
   User,
   UserProfile,
@@ -204,6 +208,49 @@ export const api = {
 
   getPayment: (token: string, paymentId: string) =>
     request<PaymentView>(`/api/payments/${paymentId}`, token),
+
+  // Restaurant operations (Phase 7 — requires restaurant_operator role)
+  listRestaurantOrders: (token: string, category?: RestaurantOrderCategory) =>
+    request<{ total: number; orders: OrderView[] }>(
+      category ? `/api/restaurant/orders?category=${encodeURIComponent(category)}` : "/api/restaurant/orders",
+      token
+    ),
+
+  acceptRestaurantOrder: (token: string, orderId: string) =>
+    request<OrderView>(`/api/restaurant/orders/${orderId}/accept`, token, { method: "POST" }),
+
+  rejectRestaurantOrder: (token: string, orderId: string, reason: string) =>
+    request<OrderView>(`/api/restaurant/orders/${orderId}/reject`, token, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+
+  prepareRestaurantOrder: (token: string, orderId: string) =>
+    request<OrderView>(`/api/restaurant/orders/${orderId}/prepare`, token, { method: "POST" }),
+
+  markRestaurantOrderReady: (token: string, orderId: string) =>
+    request<RestaurantReadyResponse>(`/api/restaurant/orders/${orderId}/ready`, token, {
+      method: "POST",
+    }),
+
+  // Delivery operations simulator (Phase 7 — requires delivery_operator role)
+  getDeliveryDashboard: (token: string) =>
+    request<DeliveryDashboardResponse>("/api/deliveries", token),
+
+  assignDelivery: (token: string, deliveryId: string, partnerId?: string) =>
+    request<DeliveryView>(`/api/deliveries/${deliveryId}/assign`, token, {
+      method: "POST",
+      body: JSON.stringify(partnerId ? { partner_id: partnerId } : {}),
+    }),
+
+  pickupDelivery: (token: string, deliveryId: string) =>
+    request<DeliveryView>(`/api/deliveries/${deliveryId}/pickup`, token, { method: "POST" }),
+
+  startDelivery: (token: string, deliveryId: string) =>
+    request<DeliveryView>(`/api/deliveries/${deliveryId}/start`, token, { method: "POST" }),
+
+  completeDelivery: (token: string, deliveryId: string) =>
+    request<DeliveryView>(`/api/deliveries/${deliveryId}/complete`, token, { method: "POST" }),
 };
 
 export async function streamAgentMessage(

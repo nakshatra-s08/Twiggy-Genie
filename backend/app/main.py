@@ -17,11 +17,13 @@ from app.api.cart import router as cart_router
 from app.api.eval import router as eval_router
 from app.api.orders import router as orders_router
 from app.api.profile import router as profile_router
+from app.api.restaurant_ops import router as restaurant_ops_router
 from app.api.restaurants import router as restaurants_router
 from app.auth.routes import router as auth_router
 from app.commerce.errors import CommerceError
 from app.config import get_settings
 from app.database.connection import check_database_connection
+from app.delivery.router import router as delivery_router
 from app.mcp.server import build_mcp_asgi_app, create_mcp_server
 from app.payments.router import router as payments_router
 
@@ -135,13 +137,15 @@ def create_app() -> FastAPI:
             content={"status": "ok", "database": "connected", "env": settings.app_env},
         )
 
-    # Register REST routers (Phases 1, 2, 3 & 6)
+    # Register REST routers (Phases 1, 2, 3, 6 & 7)
     application.include_router(auth_router)
     application.include_router(profile_router)
     application.include_router(eval_router)
     application.include_router(restaurants_router)
     application.include_router(cart_router)
     application.include_router(orders_router)
+    application.include_router(restaurant_ops_router)
+    application.include_router(delivery_router)
     application.include_router(agent_router)
     application.include_router(payments_router)
 

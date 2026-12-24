@@ -15,8 +15,10 @@ OrderStatusType = Literal[
     "PLACED",
     "ACCEPTED",
     "PREPARING",
+    "READY_FOR_PICKUP",
     "OUT_FOR_DELIVERY",
     "DELIVERED",
+    "REJECTED",
     "CANCELLED",
 ]
 
@@ -232,6 +234,8 @@ class OrderView(BaseModel):
     status_updated_at: datetime
     cancelled_at: datetime | None = None
     cancel_reason: str | None = None
+    rejected_at: datetime | None = None
+    rejection_reason: str | None = None
     created_at: datetime
     payment_id: uuid.UUID | None = None
     payment_status: Literal[
@@ -243,6 +247,10 @@ class OrderView(BaseModel):
         "REFUNDED",
     ] | None = None
     is_paid: bool = False
+    delivery_id: uuid.UUID | None = None
+    delivery_status: str | None = None
+    delivery_partner_name: str | None = None
+    delivery_partner_vehicle: str | None = None
 
 
 class CancelOrderRequest(BaseModel):

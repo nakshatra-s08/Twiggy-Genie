@@ -4,14 +4,29 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 | A
 
 Repository: https://github.com/nakshatra-s08/Twiggy-Genie
 
-## Current Status: Phase 6 Complete (Razorpay Test-Mode Payment Integration)
+## Current Status: Phase 7 Complete (Restaurant Operations & Delivery Simulator)
 
 Implemented:
 - **Phase 1:** FastAPI modular monolith, SQLAlchemy 2.x + Alembic on Neon PostgreSQL, dataset validation & idempotent seeding (`R001`–`R120`, `D0001`–`D3000`), Argon2id + JWT auth, user profiles, `POST /api/eval/token`.
 - **Phase 2:** Shared commerce service layer (`restaurants`, `menu`, Haversine ETA + city-centre fallback, strict dietary/allergen guardrails, single-restaurant cart, cryptographic single-use 5-min confirmations, separate `> ₹2,000` explicit high-value approval endpoint `POST /api/orders/confirm-high-value`, atomic `SELECT ... FOR UPDATE` order placement, immutable order snapshots, deterministic lifecycle simulator & cancellation), REST commerce endpoints (`/api/restaurants`, `/api/cart`, `/api/orders`), and official MCP Python SDK v2 **Streamable HTTP server at `/mcp`** exposing the **exact 8 tools** with Bearer JWT auth.
 - **Phase 3:** Gemini-powered Genie agent orchestrator (`google-genai`, configurable `GEMINI_API_KEY` & `GEMINI_MODEL`), persisted multi-turn conversations (`conversations`, `conversation_messages`), real-time SSE streaming (`/api/agent/conversations/{id}/messages/stream`), shared 8-tool adapter, order-independent same-turn `place_order` code guard, dish-level ETA, customer-friendly activity timeline, and responsive React 19 + TypeScript + Tailwind CSS v4 frontend.
 - **Phase 4–5:** Live 40-intent Gemini & security evaluation audit, bounded transient backoff (`429/503`), dish-name search & tool-less final synthesis, strict `extra="forbid"` MCP argument validation, and safe PostgreSQL test fixture restoration.
-- **Phase 6 (branch `phase6/razorpay-payments`):** Separate Razorpay test-mode payment layer (`payments` & `payment_webhook_events` tables via Alembic migration `0004_phase6_payments`), REST API (`/api/payments/create`, `/api/payments/verify`, `/api/payments/{id}`, `/api/payments/webhook`), exact Decimal INR→paise conversion, separate HMAC-SHA256 verification for Checkout callbacks (`RAZORPAY_KEY_SECRET`) and raw-body webhooks (`RAZORPAY_WEBHOOK_SECRET`), monotonic state machine preventing regression (`CAPTURED` cannot move to `FAILED`), idempotent concurrent-safe verification & webhooks, order-processing gate (`PLACED → ACCEPTED` requires verified `CAPTURED` payment), and frontend Razorpay Checkout integration with full payment state feedback.
+- **Phase 6 (`phase6/razorpay-payments`):** Separate Razorpay test-mode payment layer (`payments` & `payment_webhook_events`, `0004_phase6_payments`), REST API (`/api/payments/create`, `/api/payments/verify`, `/api/payments/{id}`, `/api/payments/webhook`), exact Decimal INR→paise conversion, separate HMAC-SHA256 verification for Checkout callbacks and raw-body webhooks, monotonic state machine, and `PLACED → ACCEPTED` payment gate.
+- **Phase 7 (branch `phase7/restaurant-delivery-engine`):** Role-scoped restaurant operations & simulated delivery engine (`0005_phase7_ops_delivery`), extended lifecycle (`PLACED → ACCEPTED → PREPARING → READY_FOR_PICKUP → OUT_FOR_DELIVERY → DELIVERED`, plus `REJECTED`/`CANCELLED`), `delivery_partners` (12 seeded demo partners across all 6 cities) & `deliveries` (unique order FK + partial unique active-partner index), Haversine nearest-partner assignment with `FOR UPDATE SKIP LOCKED`, honest pending-assignment state when no partner is available, deterministic pickup/transit/complete simulator, and dedicated `/restaurant/dashboard` & `/delivery/dashboard` views.
+
+### Demo Operations Accounts (Local/Test Only)
+
+Seed idempotently with:
+```bash
+cd backend
+.venv/bin/python -m scripts.seed_operations
+```
+
+| Role | Email | Password | Scope |
+|---|---|---|---|
+| Restaurant operator | `operator.r001@twiggy-demo.example.com` | `DemoOp!R001` | `R001` (Bengaluru) |
+| Restaurant operator | `operator.r002@twiggy-demo.example.com` | `DemoOp!R002` | `R002` (Mumbai) |
+| Delivery operator | `delivery.ops@twiggy-demo.example.com` | `DemoDelivery!2026` | Demo simulator (`/delivery/dashboard`) |
 
 ### Razorpay Test-Mode Setup
 

@@ -104,6 +104,7 @@ def migrated_engine(test_db_url: str, alembic_config: Config):
             session.execute(
                 text(
                     "TRUNCATE TABLE conversation_messages, conversations, "
+                    "deliveries, delivery_partners, "
                     "payment_webhook_events, payments, "
                     "order_items, orders, confirmations, cart_items, carts, "
                     "user_profiles, users CASCADE"
@@ -111,6 +112,9 @@ def migrated_engine(test_db_url: str, alembic_config: Config):
             )
             session.commit()
             seed_from_directory(session, BACKEND_ROOT / "data")
+            from scripts.seed_operations import seed_demo_delivery_partners
+
+            seed_demo_delivery_partners(session, reset_status=True)
     engine.dispose()
 
 
@@ -151,6 +155,7 @@ def clean_db(migrated_engine) -> Generator[Session, None, None]:
             session.execute(
                 text(
                     "TRUNCATE TABLE conversation_messages, conversations, "
+                    "deliveries, delivery_partners, "
                     "payment_webhook_events, payments, "
                     "order_items, orders, confirmations, cart_items, carts, "
                     "dishes, restaurants, user_profiles, users CASCADE"
@@ -160,6 +165,8 @@ def clean_db(migrated_engine) -> Generator[Session, None, None]:
             for table in (
                 "conversation_messages",
                 "conversations",
+                "deliveries",
+                "delivery_partners",
                 "payment_webhook_events",
                 "payments",
                 "order_items",
@@ -213,6 +220,7 @@ def user_clean_db(seeded_engine) -> Generator[Session, None, None]:
             session.execute(
                 text(
                     "TRUNCATE TABLE conversation_messages, conversations, "
+                    "deliveries, delivery_partners, "
                     "payment_webhook_events, payments, "
                     "order_items, orders, confirmations, cart_items, carts, "
                     "user_profiles, users CASCADE"
@@ -222,6 +230,8 @@ def user_clean_db(seeded_engine) -> Generator[Session, None, None]:
             for table in (
                 "conversation_messages",
                 "conversations",
+                "deliveries",
+                "delivery_partners",
                 "payment_webhook_events",
                 "payments",
                 "order_items",

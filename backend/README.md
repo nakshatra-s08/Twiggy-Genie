@@ -158,7 +158,36 @@ Order-processing gate:
 - Transitioning `PLACED → ACCEPTED` (restaurant processing) is blocked with `409 PAYMENT_REQUIRED` until a signature-verified `CAPTURED` payment exists for the order.
 - Failed/dismissed payments preserve the `PLACED` order so retrying creates a new payment attempt without creating duplicate food orders.
 
-## 10. Known Limitations
+## 10. Restaurant Operations & Delivery Engine (Phase 7)
+
+Seed 12 deterministic demo delivery partners (2 per city across Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune) and 3 demo operator accounts:
+```bash
+.venv/bin/python -m scripts.seed_operations
+# Reset demo partners to AVAILABLE at initial coordinates:
+.venv/bin/python -m scripts.seed_operations --reset-partners
+```
+
+Lifecycle:
+- `PLACED → ACCEPTED → PREPARING → READY_FOR_PICKUP → OUT_FOR_DELIVERY → DELIVERED` (plus terminal `REJECTED`, `CANCELLED`).
+- Phase 6 payment gate remains strictly enforced: `PLACED → ACCEPTED` requires a verified `CAPTURED` payment.
+
+Restaurant endpoints (require `restaurant_operator` JWT, strictly scoped to `user.restaurant_id`):
+- `GET /api/restaurant/orders` (`?category=new|preparing|ready|completed|rejected`)
+- `GET /api/restaurant/orders/{order_id}`
+- `POST /api/restaurant/orders/{order_id}/accept`
+- `POST /api/restaurant/orders/{order_id}/reject` (`{"reason": "..."}`)
+- `POST /api/restaurant/orders/{order_id}/prepare`
+- `POST /api/restaurant/orders/{order_id}/ready` (transitions to `READY_FOR_PICKUP` and triggers nearest-partner Haversine assignment using `FOR UPDATE SKIP LOCKED`)
+
+Delivery endpoints:
+- `GET /api/deliveries`, `GET /api/deliveries/partners` (`delivery_operator`)
+- `GET /api/deliveries/{delivery_id}`, `GET /api/deliveries/{delivery_id}/tracking` (owning customer, owning restaurant operator, or `delivery_operator`)
+- `POST /api/deliveries/{delivery_id}/assign` (`delivery_operator`, optional `{"partner_id": "DP001"}`)
+- `POST /api/deliveries/{delivery_id}/pickup` (`delivery_operator`)
+- `POST /api/deliveries/{delivery_id}/start` (`delivery_operator` — moves order to `OUT_FOR_DELIVERY`)
+- `POST /api/deliveries/{delivery_id}/complete` (`delivery_operator` — moves order to `DELIVERED`, restores partner to `AVAILABLE`)
+
+## 11. Known Limitations
 - Live Gemini generation requires configuring `GEMINI_API_KEY` in `backend/.env`; without it, Genie returns a clean `AGENT_NOT_CONFIGURED` SSE error (automated tests use a deterministic mocked LLM provider).
 - Live Razorpay test-mode checkout requires configuring `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in `backend/.env`; automated tests use a deterministic mocked gateway client.
 - `order_lifecycle` simulation is advanced via explicit service calls or `POST /api/orders/{order_id}/advance` (no background timer daemon yet).

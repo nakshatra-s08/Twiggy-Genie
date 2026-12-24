@@ -1,0 +1,137 @@
+"""Authenticated delivery operations and tracking routes (/api/deliveries/*)."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.auth.dependencies import get_current_user, require_delivery_operator
+from app.config import Settings, get_settings
+from app.database.connection import get_db
+from app.database.models import User
+from app.delivery.schemas import (
+    AssignDeliveryRequest,
+    DeliveryDashboardResponse,
+    DeliveryPartnerView,
+    DeliveryTrackingView,
+    DeliveryView,
+)
+from app.delivery.service import (
+    assign_delivery_partner,
+    complete_delivery,
+    get_delivery_for_user,
+    get_delivery_tracking,
+    list_delivery_dashboard,
+    list_delivery_partners,
+    pickup_delivery,
+    start_delivery,
+)
+
+router = APIRouter(prefix="/api/deliveries", tags=["Delivery Operations"])
+
+
+@router.get(
+    "",
+    response_model=DeliveryDashboardResponse,
+    summary="List delivery partners, pending assignments, active, and completed deliveries (demo ops)",
+)
+def read_delivery_dashboard(
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+) -> DeliveryDashboardResponse:
+    return list_delivery_dashboard(db)
+
+
+@router.get(
+    "/partners",
+    response_model=list[DeliveryPartnerView],
+    summary="List simulated demo delivery partners",
+)
+def read_partners(
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+) -> list[DeliveryPartnerView]:
+    return list_delivery_partners(db)
+
+
+@router.get(
+    "/{delivery_id}",
+    response_model=DeliveryView,
+    summary="Get delivery details (owning customer, owning restaurant operator, or delivery operator)",
+)
+def read_delivery(
+    delivery_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DeliveryView:
+    return get_delivery_for_user(db, delivery_id, current_user)
+
+
+@router.get(
+    "/{delivery_id}/tracking",
+    response_model=DeliveryTrackingView,
+    summary="Get simulated delivery tracking coordinates, partner info, and ETA",
+)
+def read_delivery_tracking(
+    delivery_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DeliveryTrackingView:
+    return get_delivery_tracking(db, delivery_id, current_user)
+
+
+@router.post(
+    "/{delivery_id}/assign",
+    response_model=DeliveryView,
+    summary="Manually or automatically assign an available partner to a pending delivery",
+)
+def assign_delivery(
+    delivery_id: uuid.UUID,
+    payload: AssignDeliveryRequest | None = None,
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> DeliveryView:
+    partner_id = payload.partner_id if payload is not None else None
+    return assign_delivery_partner(db, delivery_id, settings, partner_id=partner_id)
+
+
+@router.post(
+    "/{delivery_id}/pickup",
+    response_model=DeliveryView,
+    summary="Mark an assigned delivery as picked up",
+)
+def mark_picked_up(
+    delivery_id: uuid.UUID,
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+) -> DeliveryView:
+    return pickup_delivery(db, delivery_id)
+
+
+@router.post(
+    "/{delivery_id}/start",
+    response_model=DeliveryView,
+    summary="Move a picked-up delivery into transit (marks order OUT_FOR_DELIVERY)",
+)
+def start_transit(
+    delivery_id: uuid.UUID,
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+) -> DeliveryView:
+    return start_delivery(db, delivery_id)
+
+
+@router.post(
+    "/{delivery_id}/complete",
+    response_model=DeliveryView,
+    summary="Complete an in-transit delivery (marks order DELIVERED and restores partner availability)",
+)
+def complete_order_delivery(
+    delivery_id: uuid.UUID,
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+) -> DeliveryView:
+    return complete_delivery(db, delivery_id)
