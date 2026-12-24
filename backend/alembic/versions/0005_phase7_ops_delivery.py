@@ -151,6 +151,23 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # M2 safety guard: never silently corrupt or fail cryptically when Phase 7 order
+    # statuses exist that are disallowed by the Phase 6 ck_orders_status constraint.
+    bind = op.get_bind()
+    ready_count = bind.execute(
+        sa.text("SELECT COUNT(*) FROM orders WHERE status = 'READY_FOR_PICKUP'")
+    ).scalar_one()
+    rejected_count = bind.execute(
+        sa.text("SELECT COUNT(*) FROM orders WHERE status = 'REJECTED'")
+    ).scalar_one()
+    if ready_count or rejected_count:
+        raise RuntimeError(
+            "Cannot downgrade 0005_phase7_ops_delivery: incompatible orders exist "
+            f"(READY_FOR_PICKUP={ready_count}, REJECTED={rejected_count}). "
+            "Restore a backup or explicitly transition/archive those rows before downgrading "
+            "(for example, map READY_FOR_PICKUP to PREPARING and archive REJECTED orders)."
+        )
+
     op.drop_index("uq_deliveries_one_active_per_partner", table_name="deliveries")
     op.drop_index("ix_deliveries_status_created", table_name="deliveries")
     op.drop_index("ix_deliveries_status", table_name="deliveries")

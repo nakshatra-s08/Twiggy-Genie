@@ -70,6 +70,14 @@ class DeliveryPartner(Base):
             "current_longitude >= -180 AND current_longitude <= 180",
             name="ck_delivery_partners_longitude",
         ),
+        CheckConstraint(
+            "location_source IN ('simulated', 'operator_reported')",
+            name="ck_delivery_partners_location_source",
+        ),
+        CheckConstraint(
+            "location_accuracy_meters IS NULL OR location_accuracy_meters >= 0",
+            name="ck_delivery_partners_location_accuracy",
+        ),
         Index("ix_delivery_partners_city_status", "city", "status"),
     )
 
@@ -83,6 +91,11 @@ class DeliveryPartner(Base):
     )
     current_latitude: Mapped[float] = mapped_column(Float, nullable=False)
     current_longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    location_source: Mapped[str] = mapped_column(String(16), nullable=False, default="simulated")
+    location_accuracy_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
