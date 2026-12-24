@@ -160,9 +160,14 @@ Order-processing gate:
 
 ## 10. Restaurant Operations & Delivery Engine (Phase 7)
 
-Seed 12 deterministic demo delivery partners (2 per city across Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune) and 3 demo operator accounts:
+Seed 12 deterministic demo delivery partners (2 per city across Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune) and 3 demo operator accounts using explicit environment passwords (or `--dev-random` in local development only):
 ```bash
+DEMO_OPERATOR_R001_PASSWORD="..." \
+DEMO_OPERATOR_R002_PASSWORD="..." \
+DEMO_DELIVERY_OPERATOR_PASSWORD="..." \
 .venv/bin/python -m scripts.seed_operations
+# Or in local development only:
+.venv/bin/python -m scripts.seed_operations --dev-random
 # Reset demo partners to AVAILABLE at initial coordinates:
 .venv/bin/python -m scripts.seed_operations --reset-partners
 ```
@@ -180,7 +185,7 @@ Restaurant endpoints (require `restaurant_operator` JWT, strictly scoped to `use
 - `POST /api/restaurant/orders/{order_id}/ready` (transitions to `READY_FOR_PICKUP` and triggers nearest-partner Haversine assignment using `FOR UPDATE SKIP LOCKED`)
 
 Delivery endpoints:
-- `GET /api/deliveries`, `GET /api/deliveries/partners` (`delivery_operator`)
+- `GET /api/deliveries`, `GET /api/deliveries/partners` (`delivery_operator`, paginated via `?limit=50&offset=0`, max `limit=100`)
 - `GET /api/deliveries/{delivery_id}`, `GET /api/deliveries/{delivery_id}/tracking` (owning customer, owning restaurant operator, or `delivery_operator`)
 - `POST /api/deliveries/{delivery_id}/assign` (`delivery_operator`, optional `{"partner_id": "DP001"}`)
 - `POST /api/deliveries/{delivery_id}/pickup` (`delivery_operator`)
@@ -198,6 +203,8 @@ Delivery endpoints:
 - Live Gemini generation requires configuring `GEMINI_API_KEY` in `backend/.env`; without it, Genie returns a clean `AGENT_NOT_CONFIGURED` SSE error (automated tests use a deterministic mocked LLM provider).
 - Live Razorpay test-mode checkout requires configuring `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in `backend/.env`; automated tests use a deterministic mocked gateway client.
 - `order_lifecycle` simulation is advanced via explicit service calls or `POST /api/orders/{order_id}/advance` (no background timer daemon yet).
-- Automatic refund initiation when cancelling a paid `PLACED` order is not implemented in Phase 6 (inbound `refund.processed` webhook handling is supported).
+- Paid `PLACED` order cancellations and restaurant rejections initiate an idempotent Razorpay refund (`PENDING → PROCESSING`) atomically; final completion (`COMPLETED` / `Payment.REFUNDED`) requires the validated `refund.processed` webhook. Failed gateway dispatches persist `FAILED` for retry via `POST /api/payments/{payment_id}/refund`.
+- `POST /api/eval/token` is disabled by default in production (`EVAL_TOKEN_ENABLED=false`) and requires `X-Eval-Key` matching `EVAL_API_KEY`, rate limiting, and active-account quota when enabled. Run `.venv/bin/python -m scripts.cleanup_eval_users` to purge/deactivate expired eval accounts.
+- Process-local SSE and rate limiters are designed for single-worker deployments; configure `SSE_DB_POLL_SECONDS` for DB-change polling fallback or Redis Pub/Sub for large multi-worker scale (see `DEPLOYMENT.md`).
 - Single-restaurant active cart only (`DIFFERENT_RESTAURANT` returned unless `replace_cart=true`).
 - Interactive MCP Inspector browser UI check is left for manual verification.

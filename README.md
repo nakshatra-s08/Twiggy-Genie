@@ -17,17 +17,27 @@ Implemented:
 
 ### Demo Operations Accounts (Local/Test Only)
 
-Seed idempotently with:
+Operator passwords are **never** hardcoded in the repository. Supply unique strong passwords via environment variables (`DEMO_OPERATOR_R001_PASSWORD`, `DEMO_OPERATOR_R002_PASSWORD`, `DEMO_DELIVERY_OPERATOR_PASSWORD`), or use `--dev-random` in non-production to print one-time generated passwords:
+
 ```bash
 cd backend
+# Option A: explicit environment variables (required in production)
+DEMO_OPERATOR_R001_PASSWORD="..." \
+DEMO_OPERATOR_R002_PASSWORD="..." \
+DEMO_DELIVERY_OPERATOR_PASSWORD="..." \
 .venv/bin/python -m scripts.seed_operations
+
+# Option B: local development only (generates one-time random passwords)
+.venv/bin/python -m scripts.seed_operations --dev-random
 ```
 
-| Role | Email | Password | Scope |
-|---|---|---|---|
-| Restaurant operator | `operator.r001@twiggy-demo.example.com` | `DemoOp!R001` | `R001` (Bengaluru) |
-| Restaurant operator | `operator.r002@twiggy-demo.example.com` | `DemoOp!R002` | `R002` (Mumbai) |
-| Delivery operator | `delivery.ops@twiggy-demo.example.com` | `DemoDelivery!2026` | Demo simulator (`/delivery/dashboard`) |
+| Role | Email | Scope |
+|---|---|---|
+| Restaurant operator | `operator.r001@twiggy-demo.example.com` | `R001` (Bengaluru) |
+| Restaurant operator | `operator.r002@twiggy-demo.example.com` | `R002` (Mumbai) |
+| Delivery operator | `delivery.ops@twiggy-demo.example.com` | Demo simulator (`/delivery/dashboard`) |
+
+> **Security note:** If you previously seeded an environment using legacy default demo passwords, rotate those accounts immediately or remove them before any staging or public deployment. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ### Razorpay Test-Mode Setup
 
