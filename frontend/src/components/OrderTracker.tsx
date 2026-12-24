@@ -35,11 +35,20 @@ function getPaymentBadge(
   order: OrderView,
   uiState?: OrderPaymentUiState
 ): { label: string; tone: "success" | "warning" | "danger" | "neutral" } | null {
+  if (order.refund_status === "COMPLETED" || order.payment_status === "REFUNDED") {
+    return { label: "Refunded", tone: "neutral" };
+  }
+  if (order.refund_status === "PROCESSING") {
+    return { label: "Refund processing", tone: "warning" };
+  }
+  if (order.refund_status === "PENDING") {
+    return { label: "Refund pending", tone: "warning" };
+  }
+  if (order.refund_status === "FAILED") {
+    return { label: "Refund failed", tone: "danger" };
+  }
   if (order.is_paid || order.payment_status === "CAPTURED" || uiState?.phase === "succeeded") {
     return { label: "Paid", tone: "success" };
-  }
-  if (order.payment_status === "REFUNDED") {
-    return { label: "Refunded", tone: "neutral" };
   }
   if (uiState?.phase === "initializing") {
     return { label: "Initialising", tone: "neutral" };

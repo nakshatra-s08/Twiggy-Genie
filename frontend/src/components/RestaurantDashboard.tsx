@@ -332,9 +332,33 @@ export function RestaurantDashboard({
                     className="mt-3 flex items-center justify-between border-t pt-2 text-xs"
                     style={{ borderColor: "var(--border)" }}
                   >
-                    <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: isPaid ? "var(--success)" : "var(--warning)" }}>
+                    <span
+                      className="inline-flex items-center gap-1.5 font-medium"
+                      style={{
+                        color:
+                          order.refund_status === "COMPLETED" || order.payment_status === "REFUNDED"
+                            ? "var(--ink-secondary)"
+                            : order.refund_status === "FAILED"
+                              ? "var(--danger)"
+                              : order.refund_status === "PENDING" || order.refund_status === "PROCESSING"
+                                ? "var(--warning)"
+                                : isPaid
+                                  ? "var(--success)"
+                                  : "var(--warning)",
+                      }}
+                    >
                       <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
-                      {isPaid ? "Payment verified" : "Awaiting payment"}
+                      {order.refund_status === "COMPLETED" || order.payment_status === "REFUNDED"
+                        ? "Refunded"
+                        : order.refund_status === "PROCESSING"
+                          ? "Refund processing"
+                          : order.refund_status === "PENDING"
+                            ? "Refund pending"
+                            : order.refund_status === "FAILED"
+                              ? "Refund failed"
+                              : isPaid
+                                ? "Payment verified"
+                                : "Awaiting payment"}
                     </span>
                     <span className="tabular-nums font-mono font-medium" style={{ color: "var(--ink)" }}>
                       {formatINR(order.total)}

@@ -28,6 +28,8 @@ export function DeliveryDashboard({
   onLogout: () => void;
 }) {
   const [data, setData] = useState<DeliveryDashboardResponse | null>(null);
+  const [pageOffset, setPageOffset] = useState(0);
+  const pageLimit = 25;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -36,29 +38,35 @@ export function DeliveryDashboard({
   const [gpsDeliveryId, setGpsDeliveryId] = useState<string | null>(null);
   const watchIdRef = useRef<number | null>(null);
 
-  const stopGpsWatch = useCallback(() => {
+  const stopGpsWatch = useCallback((notifyServer = false) => {
     if (watchIdRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchIdRef.current);
     }
+    const activeId = gpsDeliveryId;
     watchIdRef.current = null;
     setGpsDeliveryId(null);
-  }, []);
+    if (notifyServer && activeId) {
+      void api.stopDeliveryLocation(token, activeId).catch(() => {
+        /* ignore cleanup errors on unmount/terminal state */
+      });
+    }
+  }, [gpsDeliveryId, token]);
 
-  useEffect(() => () => stopGpsWatch(), [stopGpsWatch]);
+  useEffect(() => () => stopGpsWatch(false), [stopGpsWatch]);
 
   const toggleLiveGps = (deliveryId: string) => {
     if (gpsDeliveryId === deliveryId) {
-      stopGpsWatch();
-      setNotice("Stopped sharing live GPS.");
+      stopGpsWatch(true);
+      setNotice("Stopped sharing live location.");
       return;
     }
-    stopGpsWatch();
+    stopGpsWatch(true);
     if (!navigator.geolocation) {
       setError("Device geolocation is not available in this browser.");
       return;
     }
     setError(null);
-    setNotice("Waiting for courier device GPS...");
+    setNotice("Waiting for courier device location...");
     setGpsDeliveryId(deliveryId);
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
@@ -67,10 +75,10 @@ export function DeliveryDashboard({
             latitude: pos.coords.latitude,
             longitude: pos.coords.longitude,
             accuracy_meters: pos.coords.accuracy,
-            source: "gps",
+            source: "operator_reported",
           })
           .then(() => {
-            setNotice(`Live GPS updated (±${Math.round(pos.coords.accuracy)} m).`);
+            setNotice(`Operator location updated (±${Math.round(pos.coords.accuracy)} m, unattested).`);
           })
           .catch((err) => {
             setError(err instanceof ApiError ? err.message : "Failed to send GPS update.");
@@ -93,7 +101,7 @@ export function DeliveryDashboard({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getDeliveryDashboard(token);
+      const res = await api.getDeliveryDashboard(token, { limit: pageLimit, offset: pageOffset });
       setData(res);
     } catch (err) {
       setError(
@@ -104,7 +112,7 @@ export function DeliveryDashboard({
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, pageLimit, pageOffset]);
 
   useEffect(() => {
     if (user.role === "delivery_operator") {
@@ -571,6 +579,37 @@ export function DeliveryDashboard({
                   {data.completed_deliveries.map(renderDeliveryCard)}
                 </div>
               </section>
+            )}
+
+            {data && ((data.total_deliveries ?? 0) > pageLimit || (data.total_partners ?? 0) > pageLimit || pageOffset > 0) && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs"
+                style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--ink-secondary)" }}
+              >
+                <span className="tabular-nums font-mono">
+                  Offset {pageOffset} · Showing {data.deliveries.length}/{data.total_deliveries ?? data.deliveries.length} deliveries, {data.partners.length}/{data.total_partners ?? data.partners.length} partners
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={pageOffset === 0}
+                    onClick={() => setPageOffset((prev) => Math.max(0, prev - pageLimit))}
+                    className="btn-press h-8 rounded-lg border px-3 text-xs font-medium disabled:opacity-40"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--ink)" }}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!data.has_more}
+                    onClick={() => setPageOffset((prev) => prev + pageLimit)}
+                    className="btn-press h-8 rounded-lg border px-3 text-xs font-medium disabled:opacity-40"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--ink)" }}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
             )}
           </>
         )}

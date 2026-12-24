@@ -32,6 +32,7 @@ export type PaymentStatus =
   | "CAPTURED"
   | "FAILED"
   | "REFUNDED";
+export type RefundStatus = "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED";
 
 export interface User {
   id: string;
@@ -210,6 +211,10 @@ export interface OrderView {
   payment_id?: string | null;
   payment_status?: PaymentStatus | null;
   is_paid?: boolean;
+  refund_id?: string | null;
+  refund_status?: RefundStatus | null;
+  refund_amount?: string | null;
+  refund_failure_reason?: string | null;
   delivery_id?: string | null;
   delivery_status?: DeliveryStatus | null;
   delivery_partner_name?: string | null;
@@ -270,6 +275,9 @@ export interface OrderTrackingSnapshot {
   order_status: OrderStatus;
   payment_status: PaymentStatus | null;
   is_paid: boolean;
+  refund_id?: string | null;
+  refund_status?: RefundStatus | null;
+  refund_amount?: string | null;
   subtotal: string;
   delivery_fee: string;
   total: string;
@@ -302,7 +310,10 @@ export interface OrderTrackingSnapshot {
   timeline_is_legacy?: boolean;
   is_demo: boolean;
   is_live_gps?: boolean;
+  location_source?: "simulated" | "operator_reported";
+  location_stale?: boolean;
   location_accuracy_meters?: number | null;
+  location_updated_at?: string | null;
   tracking_mode_label?: string;
   simulation_disclosure: string;
 }
@@ -326,6 +337,11 @@ export interface DeliveryDashboardResponse {
   pending_assignments: DeliveryView[];
   active_deliveries: DeliveryView[];
   completed_deliveries: DeliveryView[];
+  total_partners?: number;
+  total_deliveries?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
   is_demo: boolean;
 }
 
@@ -355,6 +371,10 @@ export interface PaymentView {
   signature_verified: boolean;
   failure_reason: string | null;
   order_status: string | null;
+  refund_id?: string | null;
+  refund_status?: RefundStatus | null;
+  refund_amount?: string | null;
+  refund_failure_reason?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -236,8 +236,13 @@ export const api = {
     }),
 
   // Delivery operations simulator (Phase 7 — requires delivery_operator role)
-  getDeliveryDashboard: (token: string) =>
-    request<DeliveryDashboardResponse>("/api/deliveries", token),
+  getDeliveryDashboard: (token: string, opts?: { limit?: number; offset?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+    const qs = params.toString();
+    return request<DeliveryDashboardResponse>(`/api/deliveries${qs ? `?${qs}` : ""}`, token);
+  },
 
   assignDelivery: (token: string, deliveryId: string, partnerId?: string) =>
     request<DeliveryView>(`/api/deliveries/${deliveryId}/assign`, token, {
@@ -263,12 +268,17 @@ export const api = {
       latitude: number;
       longitude: number;
       accuracy_meters?: number | null;
-      source?: "gps" | "simulated";
+      source?: "gps" | "operator_reported" | "simulated";
     }
   ) =>
     request<DeliveryView>(`/api/deliveries/${deliveryId}/location`, token, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  stopDeliveryLocation: (token: string, deliveryId: string) =>
+    request<DeliveryView>(`/api/deliveries/${deliveryId}/location/stop`, token, {
+      method: "POST",
     }),
 
   completeDelivery: (token: string, deliveryId: string) =>
