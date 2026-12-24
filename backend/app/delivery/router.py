@@ -14,6 +14,7 @@ from app.database.models import User
 from app.delivery.schemas import (
     AssignDeliveryRequest,
     DeliveryDashboardResponse,
+    DeliveryLocationUpdateRequest,
     DeliveryPartnerView,
     DeliveryTrackingView,
     DeliveryView,
@@ -28,6 +29,7 @@ from app.delivery.service import (
     list_delivery_partners,
     pickup_delivery,
     start_delivery,
+    update_operator_delivery_location,
 )
 
 router = APIRouter(prefix="/api/deliveries", tags=["Delivery Operations"])
@@ -138,6 +140,29 @@ def advance_transit_location(
     settings: Settings = Depends(get_settings),
 ) -> DeliveryView:
     return advance_delivery_location(db, delivery_id, settings)
+
+
+@router.post(
+    "/{delivery_id}/location",
+    response_model=DeliveryView,
+    summary="Update active delivery location from an authenticated delivery operator device (GPS or simulated)",
+)
+def update_delivery_location(
+    delivery_id: uuid.UUID,
+    payload: DeliveryLocationUpdateRequest,
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> DeliveryView:
+    return update_operator_delivery_location(
+        db,
+        delivery_id,
+        settings,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        accuracy_meters=payload.accuracy_meters,
+        source=payload.source,
+    )
 
 
 @router.post(

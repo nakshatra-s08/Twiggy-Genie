@@ -28,12 +28,17 @@ from app.delivery.schemas import (
     TrackingTimelineStep,
 )
 from app.delivery.simulator import (
+    build_simulated_route_waypoints,
     compute_dynamic_eta,
     estimate_route_progress,
     interpolate_coordinates,
     next_transit_fraction,
 )
 from app.payments.service import get_primary_payment_for_order
+
+# Lightweight in-process tracker for whether the latest coordinate came from operator device GPS.
+# Simulated updates are always clearly flagged as is_live_gps=False.
+_location_metadata: dict[uuid.UUID, tuple[str, float | None]] = {}
 
 
 def _is_postgres(session: Session) -> bool:
@@ -615,6 +620,62 @@ def advance_delivery_location(
     return _delivery_view(loaded, order=order)
 
 
+def update_operator_delivery_location(
+    session: Session,
+    delivery_id: uuid.UUID,
+    settings: Settings,
+    *,
+    latitude: float,
+    longitude: float,
+    accuracy_meters: float | None = None,
+    source: str = "gps",
+) -> DeliveryView:
+    """Persist an authenticated delivery operator location update (real GPS or simulator)."""
+    try:
+        delivery, order = _load_delivery_for_transition(session, delivery_id)
+        if delivery.status not in {"ASSIGNED", "PICKED_UP", "IN_TRANSIT"} or not delivery.delivery_partner_id:
+            raise CommerceError(
+                "INVALID_DELIVERY_STATE",
+                f"Location updates require an active delivery (current: '{delivery.status}').",
+                status_code=409,
+            )
+        partner = session.get(DeliveryPartner, delivery.delivery_partner_id)
+        if partner is None:
+            raise CommerceError("NOT_FOUND", "Assigned delivery partner not found.", status_code=404)
+
+        now = utc_now()
+        partner.current_latitude = round(float(latitude), 6)
+        partner.current_longitude = round(float(longitude), 6)
+        partner.updated_at = now
+        rem_km = haversine_km(
+            partner.current_latitude,
+            partner.current_longitude,
+            delivery.destination_latitude,
+            delivery.destination_longitude,
+        )
+        delivery.estimated_delivery_time = _compute_eta_timestamp(
+            distance_to_dest_km=rem_km, settings=settings, now=now
+        )  # type: ignore[assignment]
+        delivery.updated_at = now
+        session.commit()
+
+        norm_source = "gps" if source == "gps" else "simulated"
+        _location_metadata[delivery.id] = (norm_source, accuracy_meters)
+        tracking_bus.publish(order.id, "location_update")
+    except CommerceError:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        raise
+
+    loaded = session.scalar(
+        select(Delivery).options(joinedload(Delivery.partner)).where(Delivery.id == delivery_id)
+    )
+    assert loaded is not None
+    return _delivery_view(loaded, order=order)
+
+
 def complete_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
     """Complete an IN_TRANSIT delivery, mark Order DELIVERED, and restore partner to AVAILABLE."""
     try:
@@ -648,6 +709,7 @@ def complete_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
             partner.current_latitude = delivery.destination_latitude
             partner.current_longitude = delivery.destination_longitude
             partner.updated_at = now
+        _location_metadata.pop(delivery.id, None)
         session.commit()
         tracking_bus.publish(order.id, "delivery_completed")
     except CommerceError:
@@ -760,10 +822,55 @@ def get_delivery_tracking(
 
 def _build_eight_stage_timeline(
     order: Order, delivery: Delivery | None
-) -> list[TrackingTimelineStep]:
-    """Build honest 8-stage customer timeline from authoritative Order + Delivery rows."""
+) -> tuple[list[TrackingTimelineStep], bool]:
+    """Build strictly monotonic 8-stage timeline from authoritative Order + Delivery state.
+
+    Returns (steps, timeline_is_legacy).
+    - When a delivery record exists, delivery stages derive ONLY from delivery.status so
+      later stages can never appear completed while earlier mandatory stages remain pending.
+    - When NO delivery record exists for a historical pre-Phase-7 order already past
+      READY_FOR_PICKUP, all mandatory preceding stages are consistently marked completed
+      and timeline_is_legacy=True is returned so the UI discloses the legacy record honestly.
+    """
     order_status = order.status
     del_status = delivery.status if delivery is not None else None
+
+    if order_status in {"REJECTED", "CANCELLED"}:
+        return (
+            [
+                TrackingTimelineStep(
+                    key="PLACED",
+                    label="Order placed",
+                    state="completed",
+                    timestamp=order.created_at,
+                ),
+                TrackingTimelineStep(
+                    key=order_status,  # type: ignore[arg-type]
+                    label="Rejected by restaurant" if order_status == "REJECTED" else "Cancelled",
+                    state="terminal",
+                    timestamp=order.rejected_at if order_status == "REJECTED" else order.cancelled_at,
+                ),
+            ],
+            False,
+        )
+
+    is_legacy = delivery is None and order_status in {"OUT_FOR_DELIVERY", "DELIVERED"}
+
+    if delivery is not None:
+        partner_assigned = del_status in {"ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED"}
+        picked_up = del_status in {"PICKED_UP", "IN_TRANSIT", "DELIVERED"}
+        in_transit = del_status in {"IN_TRANSIT", "DELIVERED"}
+        delivered = del_status == "DELIVERED" and order_status == "DELIVERED"
+    elif is_legacy:
+        partner_assigned = True
+        picked_up = True
+        in_transit = order_status in {"OUT_FOR_DELIVERY", "DELIVERED"}
+        delivered = order_status == "DELIVERED"
+    else:
+        partner_assigned = False
+        picked_up = False
+        in_transit = False
+        delivered = False
 
     stages: list[tuple[str, str, bool, object | None]] = [
         ("PLACED", "Order placed", True, order.created_at),
@@ -789,50 +896,40 @@ def _build_eight_stage_timeline(
         (
             "PARTNER_ASSIGNED",
             "Delivery partner assigned",
-            del_status in {"ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED"},
+            partner_assigned,
             delivery.assigned_at if delivery else None,
         ),
         (
             "PICKED_UP",
             "Picked up",
-            del_status in {"PICKED_UP", "IN_TRANSIT", "DELIVERED"},
+            picked_up,
             delivery.picked_up_at if delivery else None,
         ),
         (
             "IN_TRANSIT",
             "On the way",
-            order_status in {"OUT_FOR_DELIVERY", "DELIVERED"}
-            or del_status in {"IN_TRANSIT", "DELIVERED"},
+            in_transit,
             delivery.in_transit_at if delivery else None,
         ),
         (
             "DELIVERED",
             "Delivered",
-            order_status == "DELIVERED" or del_status == "DELIVERED",
+            delivered,
             delivery.delivered_at if delivery else None,
         ),
     ]
 
-    if order_status in {"REJECTED", "CANCELLED"}:
-        return [
-            TrackingTimelineStep(key="PLACED", label="Order placed", state="completed", timestamp=order.created_at),
-            TrackingTimelineStep(
-                key=order_status,  # type: ignore[arg-type]
-                label="Rejected by restaurant" if order_status == "REJECTED" else "Cancelled",
-                state="terminal",
-                timestamp=order.rejected_at if order_status == "REJECTED" else order.cancelled_at,
-            ),
-        ]
-
-    last_completed_idx = -1
+    # Hard monotonicity invariant: no mandatory preceding stage can ever stay False
+    # when a later stage is True.
+    highest_done = -1
     for idx, (_key, _label, done, _ts) in enumerate(stages):
         if done:
-            last_completed_idx = idx
+            highest_done = idx
 
     result: list[TrackingTimelineStep] = []
-    for idx, (key, label, done, ts) in enumerate(stages):
-        if done:
-            state = "current" if (idx == last_completed_idx and order_status != "DELIVERED") else "completed"
+    for idx, (key, label, _done, ts) in enumerate(stages):
+        if idx <= highest_done:
+            state = "current" if (idx == highest_done and not delivered) else "completed"
         else:
             state = "pending"
         result.append(
@@ -843,7 +940,7 @@ def _build_eight_stage_timeline(
                 timestamp=ts,  # type: ignore[arg-type]
             )
         )
-    return result
+    return result, is_legacy
 
 
 def build_order_tracking_snapshot(
@@ -913,6 +1010,19 @@ def build_order_tracking_snapshot(
     if delivery is not None and delivery.updated_at and delivery.updated_at > latest_ts:
         latest_ts = delivery.updated_at
 
+    timeline_steps, is_legacy = _build_eight_stage_timeline(order, delivery)
+    route_waypoints = build_simulated_route_waypoints(
+        pickup_lat,
+        pickup_lng,
+        order.delivery_latitude,
+        order.delivery_longitude,
+        steps=10,
+    )
+    loc_meta = _location_metadata.get(delivery.id) if delivery is not None else None
+    is_live_gps = bool(loc_meta is not None and loc_meta[0] == "gps")
+    accuracy_m = loc_meta[1] if loc_meta is not None else None
+
+    # Only include the delivery address for the owning customer / authorized operator.
     return OrderTrackingSnapshot(
         order_id=order.id,
         restaurant_id=order.restaurant_id,
@@ -952,16 +1062,28 @@ def build_order_tracking_snapshot(
         pickup_longitude=pickup_lng,
         destination_latitude=order.delivery_latitude,
         destination_longitude=order.delivery_longitude,
+        destination_address=order.delivery_address,
+        destination_is_approximate=bool(order.eta_is_approximate),
         simulated_latitude=sim_lat,
         simulated_longitude=sim_lng,
+        route_waypoints=route_waypoints,
         progress_percent=progress_pct,
         remaining_distance_km=rem_km,
         eta_min_minutes=eta_min,
         eta_max_minutes=eta_max,
         eta_label=eta_label,
         estimated_delivery_time=delivery.estimated_delivery_time if delivery else None,
-        timeline=_build_eight_stage_timeline(order, delivery),
-        is_demo=True,
+        timeline=timeline_steps,
+        timeline_is_legacy=is_legacy,
+        is_demo=not is_live_gps,
+        is_live_gps=is_live_gps,
+        location_accuracy_meters=accuracy_m,
+        tracking_mode_label="LIVE COURIER GPS" if is_live_gps else "SIMULATED DEMO TRACKING",
+        simulation_disclosure=(
+            "Live courier device GPS location."
+            if is_live_gps
+            else "Simulated demo tracking & curved route — not live GPS or real road routing."
+        ),
     )
 
 

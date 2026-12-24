@@ -287,8 +287,11 @@ export interface OrderTrackingSnapshot {
   pickup_longitude: number;
   destination_latitude: number;
   destination_longitude: number;
+  destination_address?: string | null;
+  destination_is_approximate?: boolean;
   simulated_latitude: number | null;
   simulated_longitude: number | null;
+  route_waypoints?: [number, number][];
   progress_percent: number;
   remaining_distance_km: string | null;
   eta_min_minutes: number | null;
@@ -296,7 +299,11 @@ export interface OrderTrackingSnapshot {
   eta_label: string;
   estimated_delivery_time: string | null;
   timeline: TrackingTimelineStep[];
+  timeline_is_legacy?: boolean;
   is_demo: boolean;
+  is_live_gps?: boolean;
+  location_accuracy_meters?: number | null;
+  tracking_mode_label?: string;
   simulation_disclosure: string;
 }
 

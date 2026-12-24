@@ -852,6 +852,28 @@ def transition_order_status(
                     details={"current_status": order.status, "requested_status": normalized_target},
                 )
 
+        # Phase 9 consistency guard: when a delivery record exists, do not allow the order
+        # to jump to OUT_FOR_DELIVERY or DELIVERED ahead of the delivery lifecycle.
+        if normalized_target in {"OUT_FOR_DELIVERY", "DELIVERED"}:
+            linked_delivery = session.scalar(select(Delivery).where(Delivery.order_id == order.id))
+            if linked_delivery is not None:
+                if normalized_target == "OUT_FOR_DELIVERY" and linked_delivery.status not in {
+                    "PICKED_UP",
+                    "IN_TRANSIT",
+                    "DELIVERED",
+                }:
+                    raise CommerceError(
+                        "INVALID_DELIVERY_STATE",
+                        f"Order cannot move to OUT_FOR_DELIVERY while delivery is '{linked_delivery.status}'.",
+                        status_code=409,
+                    )
+                if normalized_target == "DELIVERED" and linked_delivery.status != "DELIVERED":
+                    raise CommerceError(
+                        "INVALID_DELIVERY_STATE",
+                        f"Order cannot be marked DELIVERED before delivery is completed (current: '{linked_delivery.status}').",
+                        status_code=409,
+                    )
+
         now = utc_now()
         order.status = normalized_target
         order.status_updated_at = now

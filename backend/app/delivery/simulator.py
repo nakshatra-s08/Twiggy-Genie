@@ -173,6 +173,44 @@ def interpolate_coordinates(
     return (round(lat, 6), round(lng, 6))
 
 
+def build_simulated_route_waypoints(
+    pickup_lat: float,
+    pickup_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    steps: int = 10,
+) -> list[list[float]]:
+    """Generate a deterministic curved simulated polyline between pickup and destination.
+
+    Uses a quadratic Bezier arc with a modest perpendicular offset so the demo route
+    looks plausible without claiming real road-network routing.
+    """
+    n = max(2, int(steps))
+    dlat = dest_lat - pickup_lat
+    dlng = dest_lng - pickup_lng
+    dist_deg = math.hypot(dlat, dlng)
+    if dist_deg <= 1e-6:
+        return [[round(pickup_lat, 6), round(pickup_lng, 6)], [round(dest_lat, 6), round(dest_lng, 6)]]
+
+    # Deterministic perpendicular offset (~16% of straight-line span) for realistic arc.
+    offset = min(0.015, dist_deg * 0.16)
+    ctrl_lat = (pickup_lat + dest_lat) / 2.0 + (-dlng / dist_deg) * offset
+    ctrl_lng = (pickup_lng + dest_lng) / 2.0 + (dlat / dist_deg) * offset
+
+    waypoints: list[list[float]] = []
+    for i in range(n + 1):
+        t = i / n
+        omt = 1.0 - t
+        lat = omt * omt * pickup_lat + 2.0 * omt * t * ctrl_lat + t * t * dest_lat
+        lng = omt * omt * pickup_lng + 2.0 * omt * t * ctrl_lng + t * t * dest_lng
+        lat = max(-90.0, min(90.0, lat))
+        lng = max(-180.0, min(180.0, lng))
+        waypoints.append([round(lat, 6), round(lng, 6)])
+    waypoints[0] = [round(pickup_lat, 6), round(pickup_lng, 6)]
+    waypoints[-1] = [round(dest_lat, 6), round(dest_lng, 6)]
+    return waypoints
+
+
 def midpoint_coordinates(
     lat1: float, lng1: float, lat2: float, lng2: float
 ) -> tuple[float, float]:

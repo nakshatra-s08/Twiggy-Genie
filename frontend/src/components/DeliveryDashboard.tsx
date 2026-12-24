@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
   Bike,
   CheckCircle2,
+  LocateFixed,
   LogOut,
   Navigation,
   Package,
@@ -32,6 +33,61 @@ export function DeliveryDashboard({
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedPartners, setSelectedPartners] = useState<Record<string, string>>({});
+  const [gpsDeliveryId, setGpsDeliveryId] = useState<string | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+
+  const stopGpsWatch = useCallback(() => {
+    if (watchIdRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+    }
+    watchIdRef.current = null;
+    setGpsDeliveryId(null);
+  }, []);
+
+  useEffect(() => () => stopGpsWatch(), [stopGpsWatch]);
+
+  const toggleLiveGps = (deliveryId: string) => {
+    if (gpsDeliveryId === deliveryId) {
+      stopGpsWatch();
+      setNotice("Stopped sharing live GPS.");
+      return;
+    }
+    stopGpsWatch();
+    if (!navigator.geolocation) {
+      setError("Device geolocation is not available in this browser.");
+      return;
+    }
+    setError(null);
+    setNotice("Waiting for courier device GPS...");
+    setGpsDeliveryId(deliveryId);
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        void api
+          .updateDeliveryLocation(token, deliveryId, {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy_meters: pos.coords.accuracy,
+            source: "gps",
+          })
+          .then(() => {
+            setNotice(`Live GPS updated (±${Math.round(pos.coords.accuracy)} m).`);
+          })
+          .catch((err) => {
+            setError(err instanceof ApiError ? err.message : "Failed to send GPS update.");
+            stopGpsWatch();
+          });
+      },
+      (geoErr) => {
+        setError(
+          geoErr.code === geoErr.PERMISSION_DENIED
+            ? "Location permission denied. Continue using simulated movement (+25%)."
+            : "Could not acquire courier GPS signal."
+        );
+        stopGpsWatch();
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -286,8 +342,23 @@ export function DeliveryDashboard({
               <button
                 type="button"
                 disabled={busy}
+                onClick={() => toggleLiveGps(d.id)}
+                className="btn-press inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                style={{
+                  borderColor: gpsDeliveryId === d.id ? "var(--success)" : "var(--border-strong)",
+                  color: gpsDeliveryId === d.id ? "var(--success)" : "var(--ink-secondary)",
+                  backgroundColor: gpsDeliveryId === d.id ? "var(--success-soft)" : "var(--bg)",
+                }}
+              >
+                <LocateFixed className="h-3.5 w-3.5" strokeWidth={1.5} />
+                {gpsDeliveryId === d.id ? "Stop GPS" : "Live GPS"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
                 onClick={() =>
                   void run(d.id, async () => {
+                    if (gpsDeliveryId === d.id) stopGpsWatch();
                     await api.completeDelivery(token, d.id);
                     return "Order marked delivered and partner restored to available.";
                   })

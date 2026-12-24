@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertCircle, X } from "lucide-react";
+import { AlertCircle, MapPin, X } from "lucide-react";
 import { api, ApiError } from "../services/api";
 import type { DietType, UserProfile } from "../types";
+import { LocationPickerModal } from "./LocationPickerModal";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const ALLERGENS = ["peanut", "dairy", "gluten", "soy", "tree_nut", "egg", "shellfish"];
@@ -31,6 +32,7 @@ export function ProfileModal({
   const [budget, setBudget] = useState(profile.default_budget ? String(Number(profile.default_budget)) : "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showPicker, setShowPicker] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -131,6 +133,22 @@ export function ProfileModal({
               style={{ backgroundColor: "var(--bg)", borderColor: "var(--border)", color: "var(--ink)" }}
             />
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowPicker(true)}
+            className="btn-press inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)]"
+            style={{
+              borderColor: "var(--border-strong)",
+              backgroundColor: "var(--bg)",
+              color: "var(--ink)",
+            }}
+          >
+            <MapPin className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            {profile.latitude !== null && profile.longitude !== null
+              ? "Update confirmed delivery pin"
+              : "Use my current location / Set map pin"}
+          </button>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -248,6 +266,17 @@ export function ProfileModal({
           </div>
         </form>
       </div>
+      {showPicker && (
+        <LocationPickerModal
+          token={token}
+          profile={profile}
+          onSaved={(updated) => {
+            setAddress(updated.address || "");
+            onSaved(updated);
+          }}
+          onClose={() => setShowPicker(false)}
+        />
+      )}
     </div>
   );
 }

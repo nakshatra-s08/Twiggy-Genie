@@ -725,7 +725,12 @@ export default function App() {
     return (
       <OrderTrackingPage
         token={token}
+        profile={profile}
         orderId={decodeURIComponent(trackingMatch[1])}
+        onProfileUpdated={(updated) => {
+          setProfile(updated);
+          clearPreviewState();
+        }}
         onBack={() => {
           setRightTab("orders");
           navigate("/");

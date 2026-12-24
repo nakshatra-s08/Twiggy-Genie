@@ -141,8 +141,11 @@ class OrderTrackingSnapshot(BaseModel):
     pickup_longitude: float
     destination_latitude: float
     destination_longitude: float
+    destination_address: str | None = None
+    destination_is_approximate: bool = False
     simulated_latitude: float | None = None
     simulated_longitude: float | None = None
+    route_waypoints: list[list[float]] = Field(default_factory=list)
     progress_percent: int = 0
     remaining_distance_km: Decimal | None = None
     eta_min_minutes: int | None = None
@@ -150,7 +153,11 @@ class OrderTrackingSnapshot(BaseModel):
     eta_label: str
     estimated_delivery_time: datetime | None = None
     timeline: list[TrackingTimelineStep]
+    timeline_is_legacy: bool = False
     is_demo: bool = True
+    is_live_gps: bool = False
+    location_accuracy_meters: float | None = None
+    tracking_mode_label: str = "SIMULATED DEMO TRACKING"
     simulation_disclosure: str = "Simulated demo delivery coordinates — not live GPS tracking."
 
 
@@ -176,6 +183,17 @@ class AssignDeliveryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     partner_id: str | None = Field(default=None, min_length=1, max_length=20)
+
+
+class DeliveryLocationUpdateRequest(BaseModel):
+    """Authenticated delivery operator location update (supports real device GPS or simulator)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+    accuracy_meters: float | None = Field(default=None, ge=0.0, le=100000.0)
+    source: Literal["gps", "simulated"] = "gps"
 
 
 class RestaurantReadyResponse(BaseModel):

@@ -270,3 +270,157 @@ def test_reorder_creates_fresh_cart_with_live_guardrails(
     assert v_res.status_code == 200, v_res.text
     assert v_res.json()["added_count"] == 1
     assert v_res.json()["cart"]["items"][0]["dish_id"] == veg_dish.id
+
+
+def test_timeline_consistency_legacy_flag_and_state_guard(
+    client: TestClient, user_clean_db: Session, trk_env: dict[str, str]
+) -> None:
+    from app.commerce.errors import CommerceError
+    from app.commerce.orders import transition_order_status
+    from app.delivery.service import _build_eight_stage_timeline
+
+    # 1. Impossible combo (delivery record at ASSIGNED, order forged to DELIVERED):
+    #    delivery-derived stages MUST NOT mark Picked up / On the way / Delivered complete!
+    dish = _veg_dish(user_clean_db, "R001")
+    order_dict = _place_order(client, trk_env["cust_a"], dish.id)
+    oid = order_dict["order_id"]
+    _mark_paid(user_clean_db, oid)
+    client.post(f"/api/restaurant/orders/{oid}/accept", headers=_auth(trk_env["op_r001"]))
+    client.post(f"/api/restaurant/orders/{oid}/prepare", headers=_auth(trk_env["op_r001"]))
+    ready = client.post(f"/api/restaurant/orders/{oid}/ready", headers=_auth(trk_env["op_r001"])).json()
+    did = ready["delivery"]["id"]
+
+    # Backend guard prevents order advancing to OUT_FOR_DELIVERY before delivery pickup.
+    with pytest.raises(CommerceError) as exc:
+        transition_order_status(user_clean_db, uuid.UUID(oid), "OUT_FOR_DELIVERY")
+    assert exc.value.code == "INVALID_DELIVERY_STATE"
+
+    # Unit check: even if order row were forced to DELIVERED while delivery stayed ASSIGNED,
+    # timeline stays strictly consistent (no pending stage before a completed stage!).
+    order_row = user_clean_db.get(Order, uuid.UUID(oid))
+    del_row = user_clean_db.get(Delivery, uuid.UUID(did))
+    assert order_row is not None and del_row is not None
+    order_row.status = "DELIVERED"
+    steps, is_legacy = _build_eight_stage_timeline(order_row, del_row)
+    assert is_legacy is False
+    seen_pending = False
+    for st in steps:
+        if st.state == "pending":
+            seen_pending = True
+        elif seen_pending:
+            raise AssertionError(f"Non-pending stage {st.key} appeared after pending stage!")
+    user_clean_db.rollback()
+
+    # 2. Legacy pre-Phase-7 order with NO delivery row and status=DELIVERED:
+    #    marks all mandatory preceding stages completed + sets timeline_is_legacy=True.
+    legacy_order = _place_order(client, trk_env["cust_b"], dish.id)
+    l_row = user_clean_db.get(Order, uuid.UUID(legacy_order["order_id"]))
+    assert l_row is not None
+    l_row.status = "DELIVERED"
+    user_clean_db.commit()
+    l_snap = client.get(
+        f"/api/orders/{legacy_order['order_id']}/tracking", headers=_auth(trk_env["cust_b"])
+    ).json()
+    assert l_snap["timeline_is_legacy"] is True
+    assert all(st["state"] == "completed" for st in l_snap["timeline"])
+
+
+def test_location_confirmation_waypoints_and_operator_gps_updates(
+    client: TestClient, user_clean_db: Session, trk_env: dict[str, str]
+) -> None:
+    dish = _veg_dish(user_clean_db, "R001")
+
+    # 1. Order without saved coords -> destination_is_approximate=True, simulated disclosure.
+    approx_order = _place_order(client, trk_env["cust_a"], dish.id)
+    s_approx = client.get(
+        f"/api/orders/{approx_order['order_id']}/tracking", headers=_auth(trk_env["cust_a"])
+    ).json()
+    assert s_approx["destination_is_approximate"] is True
+    assert s_approx["is_live_gps"] is False
+    assert s_approx["tracking_mode_label"] == "SIMULATED DEMO TRACKING"
+    assert len(s_approx["route_waypoints"]) == 11
+    for wlat, wlng in s_approx["route_waypoints"]:
+        assert -90 <= wlat <= 90 and -180 <= wlng <= 180
+
+    # 2. User saves confirmed coordinates + address while preserving existing profile fields.
+    prof_before = client.get("/api/profile", headers=_auth(trk_env["cust_a"])).json()
+    updated = client.put(
+        "/api/profile",
+        headers=_auth(trk_env["cust_a"]),
+        json={
+            "address": "42 Residency Road, Bengaluru",
+            "latitude": 12.9719,
+            "longitude": 77.6042,
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    prof_after = updated.json()
+    assert prof_after["diet"] == prof_before["diet"]
+    assert prof_after["allergens"] == prof_before["allergens"]
+    assert prof_after["city"] == prof_before["city"]
+    assert prof_after["latitude"] == pytest.approx(12.9719, abs=1e-5)
+
+    confirmed_order = _place_order(client, trk_env["cust_a"], dish.id)
+    c_oid = confirmed_order["order_id"]
+    s_conf = client.get(f"/api/orders/{c_oid}/tracking", headers=_auth(trk_env["cust_a"])).json()
+    assert s_conf["destination_is_approximate"] is False
+    assert s_conf["destination_address"] == "42 Residency Road, Bengaluru"
+
+    # 3. Authenticated operator GPS update endpoint.
+    _mark_paid(user_clean_db, c_oid)
+    client.post(f"/api/restaurant/orders/{c_oid}/accept", headers=_auth(trk_env["op_r001"]))
+    client.post(f"/api/restaurant/orders/{c_oid}/prepare", headers=_auth(trk_env["op_r001"]))
+    ready = client.post(f"/api/restaurant/orders/{c_oid}/ready", headers=_auth(trk_env["op_r001"])).json()
+    did = ready["delivery"]["id"]
+
+    # Unauthorized roles rejected.
+    assert (
+        client.post(
+            f"/api/deliveries/{did}/location",
+            headers=_auth(trk_env["cust_a"]),
+            json={"latitude": 12.97, "longitude": 77.60},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/deliveries/{did}/location",
+            headers=_auth(trk_env["op_r001"]),
+            json={"latitude": 12.97, "longitude": 77.60},
+        ).status_code
+        == 403
+    )
+    # Out-of-bounds coordinates rejected.
+    assert (
+        client.post(
+            f"/api/deliveries/{did}/location",
+            headers=_auth(trk_env["delivery_ops"]),
+            json={"latitude": 999.0, "longitude": 77.60},
+        ).status_code
+        == 422
+    )
+
+    client.post(f"/api/deliveries/{did}/pickup", headers=_auth(trk_env["delivery_ops"]))
+    client.post(f"/api/deliveries/{did}/start", headers=_auth(trk_env["delivery_ops"]))
+
+    gps_ok = client.post(
+        f"/api/deliveries/{did}/location",
+        headers=_auth(trk_env["delivery_ops"]),
+        json={"latitude": 12.9705, "longitude": 77.5999, "accuracy_meters": 14.5, "source": "gps"},
+    )
+    assert gps_ok.status_code == 200, gps_ok.text
+    snap_gps = client.get(f"/api/orders/{c_oid}/tracking", headers=_auth(trk_env["cust_a"])).json()
+    assert snap_gps["is_live_gps"] is True
+    assert snap_gps["tracking_mode_label"] == "LIVE COURIER GPS"
+    assert snap_gps["location_accuracy_meters"] == pytest.approx(14.5, abs=0.1)
+
+    # After completion, further GPS updates are rejected cleanly.
+    client.post(f"/api/deliveries/{did}/complete", headers=_auth(trk_env["delivery_ops"]))
+    assert (
+        client.post(
+            f"/api/deliveries/{did}/location",
+            headers=_auth(trk_env["delivery_ops"]),
+            json={"latitude": 12.9719, "longitude": 77.6042},
+        ).status_code
+        == 409
+    )

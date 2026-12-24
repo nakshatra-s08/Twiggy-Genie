@@ -256,6 +256,21 @@ export const api = {
       method: "POST",
     }),
 
+  updateDeliveryLocation: (
+    token: string,
+    deliveryId: string,
+    payload: {
+      latitude: number;
+      longitude: number;
+      accuracy_meters?: number | null;
+      source?: "gps" | "simulated";
+    }
+  ) =>
+    request<DeliveryView>(`/api/deliveries/${deliveryId}/location`, token, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   completeDelivery: (token: string, deliveryId: string) =>
     request<DeliveryView>(`/api/deliveries/${deliveryId}/complete`, token, { method: "POST" }),
 
