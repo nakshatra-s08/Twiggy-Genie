@@ -885,3 +885,42 @@ def test_dish_level_eta_calculation_and_max_eta_disclosure(
     )
     assert any("approximate" in w.lower() for w in fast_menu["warnings"])
     assert max_eta > min_eta
+
+
+def test_search_restaurants_matches_dish_name_and_warns_on_allergy_conflict(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    """Dish-level query finds eligible restaurants serving that dish and explains allergy blocks in 1 call."""
+    # Find an open-restaurant dish with an allergen (e.g., prawn / shellfish or egg fried rice / egg)
+    bad_dish = user_clean_db.scalar(
+        select(Dish)
+        .join(Restaurant, Restaurant.id == Dish.restaurant_id)
+        .where(Restaurant.is_open.is_(True), Dish.name.ilike("%prawn%"))
+        .limit(1)
+    )
+    assert bad_dish is not None
+    rest = user_clean_db.get(Restaurant, bad_dish.restaurant_id)
+    assert rest is not None
+
+    # Nonveg user WITHOUT shellfish allergy finds restaurant serving prawn dish via dish-name query
+    tok_ok = _make_eval_token(client, diet="nonveg", allergens=[], city=rest.city)
+    r_ok = client.get(
+        "/api/restaurants",
+        params={"city": rest.city, "query": "prawn"},
+        headers=_auth_header(tok_ok),
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["total_found"] >= 1
+    assert any(r["id"] == rest.id for r in r_ok.json()["restaurants"])
+
+    # Nonveg user WITH shellfish allergy gets 0 results + explicit restriction warning immediately
+    tok_allergy = _make_eval_token(client, diet="nonveg", allergens=["shellfish"], city=rest.city)
+    r_blk = client.get(
+        "/api/restaurants",
+        params={"city": rest.city, "query": "prawn"},
+        headers=_auth_header(tok_allergy),
+    )
+    assert r_blk.status_code == 200
+    body = r_blk.json()
+    assert body["total_found"] == 0
+    assert any("excluded by your dietary or allergen restrictions" in w.lower() for w in body["warnings"])

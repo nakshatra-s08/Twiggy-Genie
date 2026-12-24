@@ -256,7 +256,7 @@ def stream_agent_turn(
     contents: list[Any] = list(build_genai_history(history_pairs))
 
     tool_events_log: list[dict[str, Any]] = []
-    search_cache: dict[str, Any] = {}
+    read_tool_cache: dict[str, Any] = {}
     mutated_or_previewed_this_turn = False
     emitted_text_parts: list[str] = []
     hit_step_limit = False
@@ -268,7 +268,7 @@ def stream_agent_turn(
             step_had_text = False
 
             stream_iter = provider.stream_turn(
-                system_prompt=system_prompt, contents=contents
+                system_prompt=system_prompt, contents=contents, allow_tools=True
             )
             try:
                 for chunk in stream_iter:
@@ -314,11 +314,11 @@ def stream_agent_turn(
                 label = TOOL_LABELS.get(call.name, "Working on your request")
                 call_id = call.id or uuid.uuid4().hex[:12]
 
-                # Deduplicate identical search_restaurants calls within the same user turn.
+                # Deduplicate identical read-only search_restaurants / get_menu calls within one turn.
                 dedup_key: str | None = None
-                if call.name == "search_restaurants":
-                    dedup_key = json.dumps(safe_args, sort_keys=True, default=str)
-                    cached_result = search_cache.get(dedup_key)
+                if call.name in {"search_restaurants", "get_menu"}:
+                    dedup_key = f"{call.name}:" + json.dumps(safe_args, sort_keys=True, default=str)
+                    cached_result = read_tool_cache.get(dedup_key)
                     if cached_result is not None:
                         fn_responses.append(
                             (
@@ -326,7 +326,7 @@ def stream_agent_turn(
                                 {
                                     "ok": cached_result.ok,
                                     "cached_duplicate": True,
-                                    "note": "Identical search_restaurants call already executed in this turn; reusing result.",
+                                    "note": f"Identical {call.name} call already executed in this turn; reusing result.",
                                     **(
                                         {"result": cached_result.data}
                                         if cached_result.ok
@@ -365,7 +365,7 @@ def stream_agent_turn(
                 )
 
                 if dedup_key is not None:
-                    search_cache[dedup_key] = result
+                    read_tool_cache[dedup_key] = result
 
                 if call.name in {"add_to_cart", "preview_order"} and result.ok:
                     mutated_or_previewed_this_turn = True
@@ -437,6 +437,38 @@ def stream_agent_turn(
             contents.append(build_function_response_content(fn_responses))
         else:
             hit_step_limit = True
+
+        # Bounded tool-less final synthesis turn: when the step cap is reached, let Gemini
+        # summarize ONLY the real tool results already gathered (no further tool calls allowed).
+        if hit_step_limit and not emitted_text_parts and tool_events_log:
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[
+                        types.Part.from_text(
+                            text=(
+                                "Tool step limit reached for this turn. Using ONLY the tool results "
+                                "already retrieved above, provide a clear, concise, honest answer "
+                                "now. Do not invent any restaurant, dish, price, or ETA. If no safe "
+                                "matching option was found, explain why and suggest one helpful next step. "
+                                "Never imply an order was placed."
+                            )
+                        )
+                    ],
+                )
+            )
+            synth_iter = provider.stream_turn(
+                system_prompt=system_prompt, contents=contents, allow_tools=False
+            )
+            try:
+                for chunk in synth_iter:
+                    if chunk.text_delta:
+                        emitted_text_parts.append(chunk.text_delta)
+                        yield format_sse("message_delta", {"delta": chunk.text_delta})
+            finally:
+                close_fn = getattr(synth_iter, "close", None)
+                if callable(close_fn):
+                    close_fn()
     except CommerceError as err:
         session.rollback()
         yield format_sse("error", err.to_payload())

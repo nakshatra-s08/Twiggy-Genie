@@ -8,9 +8,12 @@ import sys
 from collections.abc import Generator
 from pathlib import Path
 
+from urllib.parse import urlparse
+
 import pytest
 from alembic import command
 from alembic.config import Config
+from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
@@ -20,10 +23,42 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 
+def _load_main_db_identity() -> tuple[str | None, str]:
+    """Read primary DATABASE_URL from backend/.env (falling back to env) for collision checks."""
+    raw = None
+    env_file = BACKEND_ROOT / ".env"
+    if env_file.exists():
+        raw = dotenv_values(env_file).get("DATABASE_URL")
+    if not raw:
+        raw = os.getenv("DATABASE_URL")
+    if not raw:
+        return (None, "")
+    parsed = urlparse(raw.strip())
+    return (parsed.hostname, parsed.path.lstrip("/"))
+
+
 def _resolve_test_db_url(tmp_path_factory: pytest.TempPathFactory) -> str:
     env_test_url = os.getenv("TEST_DATABASE_URL")
-    if env_test_url:
-        return env_test_url
+    if env_test_url and env_test_url.strip():
+        test_parsed = urlparse(env_test_url.strip())
+        main_host, main_db = _load_main_db_identity()
+        # Hard guard: never let pytest target the production/main database.
+        if (
+            main_host
+            and test_parsed.hostname == main_host
+            and test_parsed.path.lstrip("/") == main_db
+        ):
+            raise pytest.UsageError(
+                "TEST_DATABASE_URL must point to an isolated test database, "
+                "not the same host/database as DATABASE_URL."
+            )
+        return env_test_url.strip()
+
+    if os.getenv("REQUIRE_TEST_DATABASE_URL", "").strip() in {"1", "true", "TRUE"}:
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL is required when REQUIRE_TEST_DATABASE_URL is set."
+        )
+
     db_file = tmp_path_factory.mktemp("twiggy_test_db") / "test.sqlite3"
     return f"sqlite:///{db_file}"
 
@@ -55,6 +90,26 @@ def migrated_engine(test_db_url: str, alembic_config: Config):
     command.upgrade(alembic_config, "head")
     engine = create_db_engine(test_db_url)
     yield engine
+
+    # Restore reusable seeded catalogue state on PostgreSQL test DBs after tests complete
+    # (clean_db wipes dishes/restaurants during dataset tests; restoring avoids leaving
+    # TEST_DATABASE_URL empty for subsequent eval scripts or repeated manual runs).
+    if engine.dialect.name == "postgresql":
+        from scripts.seed_database import seed_from_directory
+
+        RestoreSession = sessionmaker(
+            bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
+        )
+        with RestoreSession() as session:
+            session.execute(
+                text(
+                    "TRUNCATE TABLE conversation_messages, conversations, "
+                    "order_items, orders, confirmations, cart_items, carts, "
+                    "user_profiles, users CASCADE"
+                )
+            )
+            session.commit()
+            seed_from_directory(session, BACKEND_ROOT / "data")
     engine.dispose()
 
 

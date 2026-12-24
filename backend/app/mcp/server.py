@@ -340,6 +340,14 @@ def create_mcp_server() -> MCPServer:
             _raise_tool_error(err)
             raise  # pragma: no cover
 
+    # Enforce strict input validation on all 8 tools so unexpected arguments
+    # (e.g., arbitrary user_id identity overrides) are rejected explicitly.
+    for tool in server._tool_manager.list_tools():
+        arg_model = getattr(getattr(tool, "fn_metadata", None), "arg_model", None)
+        if arg_model is not None and hasattr(arg_model, "model_config"):
+            arg_model.model_config["extra"] = "forbid"
+            arg_model.model_rebuild(force=True)
+
     return server
 
 

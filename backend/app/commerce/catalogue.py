@@ -127,12 +127,11 @@ def search_restaurants(
         stmt = stmt.where(Restaurant.rating >= min_rating)
     if max_price_band is not None:
         stmt = stmt.where(Restaurant.price_band <= max_price_band)
-    if query:
-        pattern = f"%{query.strip()}%"
-        # Note: deliberately search name/cuisine (NOT untrusted description) so malicious
-        # descriptions cannot hijack restaurant discovery rankings.
-        stmt = stmt.where(Restaurant.name.ilike(pattern) | Restaurant.cuisine.ilike(pattern))
 
+    q_clean = query.strip().lower() if query and query.strip() else None
+
+    # Fetch candidate restaurants by city/cuisine/status/rating/price_band first.
+    # Deliberately never match untrusted restaurant descriptions.
     restaurants = list(session.scalars(stmt.order_by(Restaurant.rating.desc(), Restaurant.id)).all())
     warnings: list[str] = []
 
@@ -156,19 +155,36 @@ def search_restaurants(
     used_fallback_anywhere = False
     excluded_by_eta_count = 0
     fastest_excluded_eta: int | None = None
+    query_matched_restricted_dishes = 0
+    query_matched_over_budget_dishes = 0
     for restaurant in restaurants:
+        rest_matches_query = (
+            q_clean is None
+            or q_clean in restaurant.name.lower()
+            or q_clean in restaurant.cuisine.lower()
+        )
         eligible_dishes = []
         for dish in dishes_by_restaurant.get(restaurant.id, []):
+            dish_matches_query = q_clean is not None and q_clean in dish.name.lower()
+            if not rest_matches_query and not dish_matches_query:
+                continue
             elig = check_dish_eligibility(
                 dish,
                 diet=effective_diet,
                 prohibited_allergens=effective_allergens,
             )
             if not elig.eligible:
+                if dish_matches_query:
+                    query_matched_restricted_dishes += 1
                 continue
             if max_price is not None and Decimal(str(dish.price)) > max_price:
+                if dish_matches_query:
+                    query_matched_over_budget_dishes += 1
                 continue
             eligible_dishes.append(dish)
+
+        if q_clean is not None and not rest_matches_query and not eligible_dishes:
+            continue
 
         if not eligible_dishes and (
             effective_diet != "nonveg" or effective_allergens or max_price is not None
@@ -213,6 +229,20 @@ def search_restaurants(
                 matching_dish_count=len(eligible_dishes),
             )
         )
+
+    if q_clean is not None and not results:
+        if query_matched_restricted_dishes > 0:
+            warnings.append(
+                f"{query_matched_restricted_dishes} dish(es) matching '{query.strip()}' exist in this city, "
+                "but all were excluded by your dietary or allergen restrictions."
+            )
+        elif query_matched_over_budget_dishes > 0 and max_price is not None:
+            warnings.append(
+                f"{query_matched_over_budget_dishes} eligible dish(es) matching '{query.strip()}' exist, "
+                f"but all exceed the ₹{max_price} price filter."
+            )
+        else:
+            warnings.append(f"No restaurants or eligible dishes matched '{query.strip()}'.")
 
     if max_eta_minutes is not None and excluded_by_eta_count > 0:
         if not results and fastest_excluded_eta is not None:

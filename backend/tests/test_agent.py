@@ -46,9 +46,11 @@ class _ScriptedStreamingLLM:
         self.closed_count = 0
 
     def stream_turn(
-        self, *, system_prompt: str, contents: list[Any]
+        self, *, system_prompt: str, contents: list[Any], allow_tools: bool = True
     ) -> Iterator[AgentStreamChunk]:
-        self.calls.append({"system_prompt": system_prompt, "contents": list(contents)})
+        self.calls.append(
+            {"system_prompt": system_prompt, "contents": list(contents), "allow_tools": allow_tools}
+        )
         turn = self._turns.pop(0) if self._turns else _ScriptedTurn(text_chunks=["All set."])
 
         def _gen() -> Iterator[AgentStreamChunk]:
@@ -651,3 +653,159 @@ def test_same_turn_confirmation_guard_is_order_independent(
         assert len(user_clean_db.scalars(select(Order)).all()) == 1
     finally:
         client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+
+
+def test_agent_deduplicates_identical_get_menu_calls_within_turn(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    tok = _eval_token(client, diet="veg", city="Bengaluru")
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+
+    mocked = _ScriptedStreamingLLM(
+        [
+            _ScriptedTurn(
+                function_calls=[
+                    AgentFunctionCall(id="m1", name="get_menu", args={"restaurant_id": "R001"}),
+                    AgentFunctionCall(id="m2", name="get_menu", args={"restaurant_id": "R001"}),
+                ]
+            ),
+            _ScriptedTurn(text_chunks=["Checked **Chaat Hub** (`R001`)."]),
+        ]
+    )
+    client.app.dependency_overrides[get_llm_provider] = lambda: mocked  # type: ignore[attr-defined]
+    try:
+        resp = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Show R001 menu"},
+        )
+        events = _parse_sse(resp.text)
+        menu_results = [d for n, d in events if n == "tool_result" and d["name"] == "get_menu"]
+        assert len(menu_results) == 1
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+
+
+def test_step_limit_triggers_tool_less_final_synthesis(
+    client: TestClient, user_clean_db: Session
+) -> None:
+    from app.config import get_settings
+
+    tok = _eval_token(client, diet="veg", city="Bengaluru")
+    conv_id = client.post("/api/agent/conversations", headers=_auth(tok), json={}).json()["id"]
+    max_steps = get_settings().agent_max_tool_steps
+
+    # Exhaust every allowed tool step with distinct read calls, then verify synthesis runs with allow_tools=False
+    turns = [
+        _ScriptedTurn(
+            function_calls=[
+                AgentFunctionCall(id=f"s{i}", name="search_restaurants", args={"city": "Bengaluru", "limit": i + 1})
+            ]
+        )
+        for i in range(max_steps)
+    ]
+    turns.append(_ScriptedTurn(text_chunks=["Based on retrieved results, ", "here is a summary."]))
+    mocked = _ScriptedStreamingLLM(turns)
+    client.app.dependency_overrides[get_llm_provider] = lambda: mocked  # type: ignore[attr-defined]
+    try:
+        resp = client.post(
+            f"/api/agent/conversations/{conv_id}/messages/stream",
+            headers=_auth(tok),
+            json={"content": "Find me dinner"},
+        )
+        events = _parse_sse(resp.text)
+        assert mocked.calls[-1]["allow_tools"] is False
+        assert all(c["allow_tools"] is True for c in mocked.calls[:-1])
+        complete = next(d["message"] for n, d in events if n == "message_complete")
+        assert complete["content"] == "Based on retrieved results, here is a summary."
+        assert "maximum number of tool steps" not in complete["content"].lower()
+    finally:
+        client.app.dependency_overrides.pop(get_llm_provider, None)  # type: ignore[attr-defined]
+
+
+def test_gemini_retry_backoff_transient_only_and_no_mid_stream_retry() -> None:
+    from types import SimpleNamespace
+    from app.agent.gemini_client import GeminiLLMProvider, compute_retry_delay_seconds
+    from app.config import get_settings
+
+    class _FakeErr(Exception):
+        def __init__(self, msg: str, code: int, retry_after: str | None = None) -> None:
+            super().__init__(msg)
+            self.code = code
+            self.status = str(code)
+            self.response = SimpleNamespace(headers={"Retry-After": retry_after}) if retry_after else None
+
+    # Delay honors Retry-After and clamps to max
+    assert compute_retry_delay_seconds(0, base_seconds=1.0, max_seconds=5.0, retry_after_hint=2.5) == 2.5
+    assert compute_retry_delay_seconds(0, base_seconds=1.0, max_seconds=5.0, retry_after_hint=99.0) == 5.0
+    assert 0.5 <= compute_retry_delay_seconds(0, base_seconds=1.0, max_seconds=10.0) <= 1.0
+    assert 2.0 <= compute_retry_delay_seconds(2, base_seconds=1.0, max_seconds=10.0) <= 4.0
+
+    sleeps: list[float] = []
+    settings = get_settings().model_copy(
+        update={
+            "gemini_api_key": "fake-key-for-unit-test",
+            "gemini_max_retries": 2,
+            "gemini_retry_base_seconds": 0.5,
+            "gemini_retry_max_seconds": 4.0,
+        }
+    )
+    provider = GeminiLLMProvider(settings, sleep_fn=sleeps.append)
+
+    def _ok_resp(text: str):
+        return SimpleNamespace(
+            candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(text=text, function_call=None, thought=False)]))]
+        )
+
+    # 1. Transient 429 (with Retry-After) + 503 recover before any chunk yielded
+    attempts = {"n": 0}
+    def _flaky_stream(**kwargs):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise _FakeErr("rate limited", 429, retry_after="1.5")
+        if attempts["n"] == 2:
+            raise _FakeErr("high demand", 503)
+        return iter([_ok_resp("Recovered!")])
+
+    provider._client.models.generate_content_stream = _flaky_stream  # type: ignore[method-assign]
+    out = list(provider.stream_turn(system_prompt="sys", contents=[]))
+    assert [c.text_delta for c in out] == ["Recovered!"]
+    assert attempts["n"] == 3
+    assert len(sleeps) == 2 and sleeps[0] == 1.5
+
+    # 2. Permanent 401/400/404 are NEVER retried
+    for code in (400, 401, 404):
+        sleeps.clear()
+        calls = {"n": 0}
+        def _perm(**kwargs):
+            calls["n"] += 1
+            raise _FakeErr("permanent error", code)
+        provider._client.models.generate_content_stream = _perm  # type: ignore[method-assign]
+        try:
+            list(provider.stream_turn(system_prompt="sys", contents=[]))
+            raise AssertionError(f"Expected CommerceError for {code}")
+        except CommerceError:
+            assert calls["n"] == 1
+            assert sleeps == []
+
+    # 3. Mid-stream 503 AFTER first chunk emitted MUST NOT retry (prevents duplicate deltas/tools)
+    sleeps.clear()
+    mid_calls = {"n": 0}
+    def _mid_fail(**kwargs):
+        mid_calls["n"] += 1
+        def _gen():
+            yield _ok_resp("first-")
+            raise _FakeErr("dropped mid-stream", 503)
+        return _gen()
+
+    provider._client.models.generate_content_stream = _mid_fail  # type: ignore[method-assign]
+    collected: list[str] = []
+    try:
+        for ch in provider.stream_turn(system_prompt="sys", contents=[]):
+            collected.append(ch.text_delta)
+        raise AssertionError("Expected mid-stream failure")
+    except CommerceError as exc:
+        assert exc.code == "LLM_UNAVAILABLE"
+        assert collected == ["first-"]
+        assert mid_calls["n"] == 1
+        assert sleeps == []

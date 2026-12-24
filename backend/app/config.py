@@ -73,9 +73,19 @@ class Settings(BaseSettings):
         default=False, alias="MCP_ENABLE_DNS_REBINDING_PROTECTION"
     )
 
-    # Genie AI agent configuration (Phase 3 — Gemini API key is server-side only)
+    # Genie AI agent configuration (Phase 3/5 — Gemini API key is server-side only)
     gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
     gemini_model: str = Field(default="gemini-3.5-flash-lite", alias="GEMINI_MODEL")
+    gemini_max_retries: int = Field(default=3, alias="GEMINI_MAX_RETRIES", ge=0, le=5)
+    gemini_retry_base_seconds: float = Field(
+        default=1.0, alias="GEMINI_RETRY_BASE_SECONDS", gt=0, le=10
+    )
+    gemini_retry_max_seconds: float = Field(
+        default=12.0, alias="GEMINI_RETRY_MAX_SECONDS", gt=0, le=60
+    )
+    gemini_request_timeout_seconds: float = Field(
+        default=45.0, alias="GEMINI_REQUEST_TIMEOUT_SECONDS", gt=0, le=120
+    )
     agent_max_tool_steps: int = Field(default=6, alias="AGENT_MAX_TOOL_STEPS", ge=1, le=12)
     agent_history_limit: int = Field(default=20, alias="AGENT_HISTORY_LIMIT", ge=2, le=50)
     agent_timeout_seconds: float = Field(default=45.0, alias="AGENT_TIMEOUT_SECONDS", gt=0)

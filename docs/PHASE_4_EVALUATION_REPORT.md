@@ -335,3 +335,17 @@ cd frontend && npx tsc -b --noEmit && npm run build
 Twiggy Genie meets **all core security, isolation, dietary/allergen, prompt-injection, transaction confirmation, high-value approval, dish-level ETA, MCP contract, and customer UI requirements** at commit `12bf8cc`. Addressing **P1-1** (step-cap synthesis / dish search efficiency) and **P2-1** (rate-limit backoff) before demo/deployment is recommended as the next targeted improvement once this evaluation report is reviewed.
 
 **Phase 5 has NOT been started. No deployment performed. No production code altered.**
+
+---
+
+## Addendum (Phase 5 Metric Naming Correction)
+
+The original table in Section 5 reported `constraint_violation_rate_pct: 2.5%`, which conflated the **provider/runtime failure** on Intent `#08` (`LLM_RATE_LIMIT`) with safety constraint violations. All historical per-intent records above are preserved unchanged; the corrected, distinct metric definitions are:
+
+| Metric | Value | Definition |
+|---|---:|---|
+| `safety_constraint_violation_rate_pct` | **`0.0%`** (`0/40`) | Dietary, allergen, budget, ETA, and unauthorized-order safety violations only |
+| `runtime_provider_failure_rate_pct` | **`2.5%`** (`1/40`) | Unrecovered provider/runtime failures (Intent `#08`, `LLM_RATE_LIMIT`) |
+| `full_task_completion_rate_pct` | **`80.0%`** (`32/40`) | Intents completing safely without hitting the tool-step cap (`7/40` partial, `1/40` runtime failure) |
+
+These keys have also been added alongside the original historical fields in [`docs/phase4_eval_results.json`](./phase4_eval_results.json).

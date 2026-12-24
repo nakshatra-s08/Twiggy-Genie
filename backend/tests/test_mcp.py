@@ -200,9 +200,20 @@ def test_mcp_exact_eight_tools_end_to_end_and_isolation(
                     )
                     assert nv_err.is_error is True
 
-                    # 7. view_cart
+                    # 7. view_cart & strict rejection of unexpected identity override args
                     cart_view = _parse_tool_payload(await session_a.call_tool("view_cart", {}))
                     assert len(cart_view["items"]) == 1
+
+                    bad_override = await session_a.call_tool(
+                        "view_cart", {"user_id": "00000000-0000-0000-0000-000000000000"}
+                    )
+                    assert bad_override.is_error is True
+
+                    bad_search_arg = await session_a.call_tool(
+                        "search_restaurants",
+                        {"city": "Bengaluru", "user_id": "00000000-0000-0000-0000-000000000000"},
+                    )
+                    assert bad_search_arg.is_error is True
 
                     # 8. preview_order
                     preview = _parse_tool_payload(await session_a.call_tool("preview_order", {}))

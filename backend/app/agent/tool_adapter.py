@@ -73,7 +73,7 @@ def get_gemini_tool_declarations() -> list[dict[str, Any]]:
                 "properties": {
                     "city": {"type": "STRING", "description": "City name (e.g., Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune)."},
                     "cuisine": {"type": "STRING", "description": "Cuisine filter (e.g., South Indian, North Indian, Chinese, Biryani, Desserts, Street Food, Healthy, Seafood)."},
-                    "query": {"type": "STRING", "description": "Restaurant name or cuisine keyword ONLY (never flavor/speed adjectives like 'spicy' or 'fast')."},
+                    "query": {"type": "STRING", "description": "Restaurant name, cuisine, OR dish name keyword (e.g., 'biryani', 'prawn curry', 'egg fried rice', 'dosa'). NEVER pass flavor/speed adjectives like 'spicy' or 'fast'."},
                     "diet": {"type": "STRING", "enum": ["veg", "eggetarian", "nonveg", "jain"]},
                     "vegetarian_only": {"type": "BOOLEAN"},
                     "exclude_allergens": {"type": "ARRAY", "items": {"type": "STRING"}},
