@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { AlertCircle, CheckCircle2, Crosshair, Loader2, MapPin, X } from "lucide-react";
@@ -46,6 +47,7 @@ export function LocationPickerModal({
   );
   const [accuracy, setAccuracy] = useState<number | null>(null);
   const [address, setAddress] = useState<string>(profile.address || "");
+  const [isDirty, setIsDirty] = useState(false);
   const [locating, setLocating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,13 +57,26 @@ export function LocationPickerModal({
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const circleRef = useRef<L.Circle | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
+  // Lock background page scroll, remember & restore focus, and handle Escape.
   useEffect(() => {
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeBtnRef.current?.focus();
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+      prevFocusRef.current?.focus?.();
+    };
   }, [onClose]);
 
   useEffect(() => {
@@ -86,6 +101,7 @@ export function LocationPickerModal({
       setLat(Number(p.lat.toFixed(6)));
       setLng(Number(p.lng.toFixed(6)));
       setHasPickedPin(true);
+      setIsDirty(true);
       setAccuracy(null);
       setGeoStatus("Pin adjusted manually. Confirm below to save.");
     });
@@ -97,6 +113,7 @@ export function LocationPickerModal({
       setLat(nextLat);
       setLng(nextLng);
       setHasPickedPin(true);
+      setIsDirty(true);
       setAccuracy(null);
       setGeoStatus("Pin placed manually. Confirm below to save.");
     });
@@ -104,7 +121,22 @@ export function LocationPickerModal({
     mapRef.current = map;
     markerRef.current = marker;
 
+    // Ensure Leaflet calculates final modal container dimensions after animation/paint.
+    const rafId = window.requestAnimationFrame(() => map.invalidateSize());
+    const timerId = window.setTimeout(() => map.invalidateSize(), 220);
+
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => map.invalidateSize())
+        : null;
+    if (resizeObserver && mapDivRef.current) {
+      resizeObserver.observe(mapDivRef.current);
+    }
+
     return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      resizeObserver?.disconnect();
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
@@ -150,6 +182,7 @@ export function LocationPickerModal({
         setLng(detectedLng);
         setAccuracy(detectedAcc);
         setHasPickedPin(true);
+        setIsDirty(true);
         setLocating(false);
         setGeoStatus(
           `Detected location (±${detectedAcc} m accuracy). Drag the pin to fine-tune, then confirm below.`
@@ -187,10 +220,14 @@ export function LocationPickerModal({
         diet: profile.diet,
         allergens: profile.allergens,
         default_budget: profile.default_budget ? Number(profile.default_budget) : null,
-        address: address.trim() || profile.address || `Pinned location (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        address:
+          address.trim() ||
+          profile.address ||
+          `Pinned location (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
         latitude: lat,
         longitude: lng,
       });
+      setIsDirty(false);
       onSaved(updated);
       onClose();
     } catch (err) {
@@ -200,148 +237,176 @@ export function LocationPickerModal({
     }
   };
 
-  return (
+  const handleBackdropClick = () => {
+    // Do not discard unsaved pin or address edits on an accidental outside click.
+    if (!isDirty && !saving && !locating) {
+      onClose();
+    }
+  };
+
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[2000] isolate flex items-end justify-center bg-black/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Set delivery destination"
-      onClick={(e) => e.target === e.currentTarget && onClose()}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleBackdropClick();
+      }}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border p-5 animate-fade-up"
+        className="relative flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border sm:rounded-2xl"
         style={{
           backgroundColor: "var(--surface)",
-          borderColor: "var(--border)",
+          borderColor: "var(--border-strong)",
           boxShadow: "var(--shadow-md)",
         }}
       >
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <MapPin className="h-4 w-4" style={{ color: "var(--accent)" }} />
+        {/* Fixed Header */}
+        <div
+          className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-3 sm:px-5 sm:py-4"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <MapPin className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
             <h2
-              className="text-lg font-medium"
+              className="truncate text-lg font-medium"
               style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
             >
               Confirm delivery destination
             </h2>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             aria-label="Close location picker"
-            className="rounded-lg p-1.5"
+            className="shrink-0 rounded-lg p-1.5 hover:bg-[var(--surface-hover)]"
             style={{ color: "var(--ink-secondary)" }}
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="mb-3 text-xs" style={{ color: "var(--ink-muted)" }}>
-          We only ask for location permission when you click the button below. Nothing is saved until you confirm the pin.
-        </p>
+        {/* Scrollable Body */}
+        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3 sm:px-5 sm:py-4">
+          <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
+            We only ask for location permission when you click the button below. Nothing is saved
+            until you confirm the pin.
+          </p>
 
-        <button
-          type="button"
-          onClick={handleUseCurrentLocation}
-          disabled={locating}
-          className="btn-press mb-3 inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
-          style={{
-            borderColor: "var(--border-strong)",
-            backgroundColor: "var(--bg)",
-            color: "var(--ink)",
-          }}
-        >
-          {locating ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Crosshair className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+          <button
+            type="button"
+            onClick={handleUseCurrentLocation}
+            disabled={locating}
+            className="btn-press inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
+            style={{
+              borderColor: "var(--border-strong)",
+              backgroundColor: "var(--bg)",
+              color: "var(--ink)",
+            }}
+          >
+            {locating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Crosshair className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            )}
+            {locating ? "Detecting location..." : "Use my current location"}
+          </button>
+
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: "var(--danger-soft)",
+                borderColor: "var(--border)",
+                color: "var(--danger)",
+              }}
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{error}</span>
+            </div>
           )}
-          {locating ? "Detecting location..." : "Use my current location"}
-        </button>
 
-        {error && (
+          {geoStatus && !error && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: "var(--success-soft)",
+                borderColor: "var(--border)",
+                color: "var(--success)",
+              }}
+            >
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{geoStatus}</span>
+            </div>
+          )}
+
+          {/* Isolated Map Container (Leaflet internal panes cannot leak past this wrapper) */}
           <div
-            role="alert"
-            className="mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
-            style={{
-              backgroundColor: "var(--danger-soft)",
-              borderColor: "var(--border)",
-              color: "var(--danger)",
-            }}
+            className="relative z-0 isolate shrink-0 overflow-hidden rounded-xl border"
+            style={{ borderColor: "var(--border)", backgroundColor: "var(--bg-subtle)" }}
           >
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{error}</span>
+            <div
+              ref={mapDivRef}
+              className="relative z-0 isolate h-[220px] w-full overflow-hidden sm:h-[260px]"
+              aria-label="Draggable destination map picker"
+            />
+            <div
+              className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--bg-subtle)",
+                borderColor: "var(--border)",
+                color: "var(--ink-muted)",
+              }}
+            >
+              <span>Click map or drag pin to adjust</span>
+              <span className="tabular-nums font-mono">
+                {hasPickedPin
+                  ? `${lat.toFixed(5)}, ${lng.toFixed(5)}${accuracy !== null ? ` (±${accuracy}m)` : ""}`
+                  : "Pin not confirmed yet"}
+              </span>
+            </div>
           </div>
-        )}
 
-        {geoStatus && !error && (
-          <div
-            role="status"
-            className="mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
-            style={{
-              backgroundColor: "var(--success-soft)",
-              borderColor: "var(--border)",
-              color: "var(--success)",
-            }}
-          >
-            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{geoStatus}</span>
-          </div>
-        )}
-
-        <div
-          className="mb-3 overflow-hidden rounded-xl border"
-          style={{ borderColor: "var(--border)" }}
-        >
-          <div
-            ref={mapDivRef}
-            className="h-[240px] w-full"
-            aria-label="Draggable destination map picker"
-          />
-          <div
-            className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px]"
-            style={{
-              backgroundColor: "var(--bg-subtle)",
-              borderColor: "var(--border)",
-              color: "var(--ink-muted)",
-            }}
-          >
-            <span>Click map or drag pin to adjust</span>
-            <span className="tabular-nums font-mono">
-              {hasPickedPin
-                ? `${lat.toFixed(5)}, ${lng.toFixed(5)}${accuracy !== null ? ` (±${accuracy}m)` : ""}`
-                : "Pin not confirmed yet"}
-            </span>
+          <div className="relative z-10 space-y-1.5">
+            <label
+              htmlFor="picker-address"
+              className="block text-xs font-medium"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              Delivery address / landmark
+            </label>
+            <input
+              id="picker-address"
+              type="text"
+              value={address}
+              onChange={(e) => {
+                setAddress(e.target.value);
+                setIsDirty(true);
+              }}
+              placeholder="Flat / street / nearby landmark"
+              className="h-9 w-full rounded-lg border px-3 text-sm"
+              style={{
+                backgroundColor: "var(--bg)",
+                borderColor: "var(--border-strong)",
+                color: "var(--ink)",
+              }}
+            />
           </div>
         </div>
 
-        <label
-          htmlFor="picker-address"
-          className="mb-1 block text-xs font-medium"
-          style={{ color: "var(--ink-secondary)" }}
+        {/* Sticky Footer Actions */}
+        <div
+          className="relative z-10 flex shrink-0 flex-col-reverse gap-2 border-t px-4 py-3 sm:flex-row sm:px-5"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
         >
-          Delivery address / landmark
-        </label>
-        <input
-          id="picker-address"
-          type="text"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          placeholder="Flat / street / nearby landmark"
-          className="mb-4 h-9 w-full rounded-lg border px-3 text-sm"
-          style={{
-            backgroundColor: "var(--bg)",
-            borderColor: "var(--border-strong)",
-            color: "var(--ink)",
-          }}
-        />
-
-        <div className="flex gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="btn-press h-9 flex-1 rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)]"
+            className="btn-press h-10 w-full rounded-lg border text-xs font-medium hover:bg-[var(--surface-hover)] sm:h-9 sm:flex-1"
             style={{ borderColor: "var(--border-strong)", color: "var(--ink)" }}
           >
             Cancel
@@ -350,7 +415,7 @@ export function LocationPickerModal({
             type="button"
             disabled={saving || !hasPickedPin}
             onClick={() => void handleConfirmSave()}
-            className="btn-press h-9 flex-1 rounded-lg text-xs font-medium disabled:opacity-40"
+            className="btn-press h-10 w-full rounded-lg text-xs font-medium disabled:opacity-40 sm:h-9 sm:flex-1"
             style={{ backgroundColor: "var(--accent-btn-bg)", color: "var(--accent-ink)" }}
           >
             {saving ? "Saving..." : "Confirm & save location"}
@@ -359,4 +424,6 @@ export function LocationPickerModal({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(modalContent, document.body) : null;
 }

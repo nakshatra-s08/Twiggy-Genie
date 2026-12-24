@@ -307,12 +307,12 @@ export function LiveTrackingMap({
 
   return (
     <div
-      className="relative overflow-hidden rounded-xl border"
+      className="relative z-0 isolate overflow-hidden rounded-xl border"
       style={{ borderColor: "var(--border)", backgroundColor: "var(--bg-subtle)" }}
     >
       <div
         ref={containerRef}
-        className="h-[320px] w-full sm:h-[380px]"
+        className="relative z-0 isolate h-[320px] w-full overflow-hidden sm:h-[380px]"
         aria-label={isLiveGps ? "Live delivery tracking map" : "Simulated demo delivery tracking map"}
       />
       <div

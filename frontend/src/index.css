@@ -164,6 +164,13 @@ html.dark {
   animation: fade-up 0.32s var(--ease) both;
 }
 
+/* Strictly contain all Leaflet internal panes (z-index 200..1000) inside each map box. */
+.leaflet-container {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
