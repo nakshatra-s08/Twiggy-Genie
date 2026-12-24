@@ -7,17 +7,18 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.commerce.confirmation import ensure_utc
 from app.commerce.errors import CommerceError
 from app.commerce.eta import haversine_km
 from app.commerce.orders import build_order_view
 from app.config import Settings
 from app.database.models import Order, Restaurant, User, utc_now
 from app.delivery.events import tracking_bus
-from app.delivery.models import Delivery, DeliveryPartner
+from app.delivery.models import ACTIVE_DELIVERY_STATUSES, Delivery, DeliveryPartner
 from app.delivery.schemas import (
     DeliveryDashboardResponse,
     DeliveryPartnerView,
@@ -34,11 +35,7 @@ from app.delivery.simulator import (
     interpolate_coordinates,
     next_transit_fraction,
 )
-from app.payments.service import get_primary_payment_for_order
-
-# Lightweight in-process tracker for whether the latest coordinate came from operator device GPS.
-# Simulated updates are always clearly flagged as is_live_gps=False.
-_location_metadata: dict[uuid.UUID, tuple[str, float | None]] = {}
+from app.payments.service import get_latest_refund_for_order, get_primary_payment_for_order
 
 
 def _is_postgres(session: Session) -> bool:
@@ -55,6 +52,13 @@ def _partner_view(partner: DeliveryPartner) -> DeliveryPartnerView:
         status=partner.status,  # type: ignore[arg-type]
         current_latitude=partner.current_latitude,
         current_longitude=partner.current_longitude,
+        location_source=(
+            "operator_reported"
+            if partner.location_source == "operator_reported"
+            else "simulated"
+        ),
+        location_accuracy_meters=partner.location_accuracy_meters,
+        location_updated_at=partner.location_updated_at,
         is_demo=partner.is_demo,
         updated_at=partner.updated_at,
     )
@@ -488,6 +492,9 @@ def pickup_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
         if partner is not None:
             partner.current_latitude = delivery.pickup_latitude
             partner.current_longitude = delivery.pickup_longitude
+            partner.location_source = "simulated"
+            partner.location_accuracy_meters = None
+            partner.location_updated_at = now
             partner.updated_at = now
         session.commit()
         tracking_bus.publish(order.id, "delivery_picked_up")
@@ -544,6 +551,9 @@ def start_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
             partner.status = "ON_DELIVERY"
             partner.current_latitude = start_lat
             partner.current_longitude = start_lng
+            partner.location_source = "simulated"
+            partner.location_accuracy_meters = None
+            partner.location_updated_at = now
             partner.updated_at = now
         session.commit()
         tracking_bus.publish(order.id, "delivery_in_transit")
@@ -596,6 +606,9 @@ def advance_delivery_location(
         now = utc_now()
         partner.current_latitude = new_lat
         partner.current_longitude = new_lng
+        partner.location_source = "simulated"
+        partner.location_accuracy_meters = None
+        partner.location_updated_at = now
         partner.updated_at = now
         rem_km = haversine_km(
             new_lat, new_lng, delivery.destination_latitude, delivery.destination_longitude
@@ -644,8 +657,18 @@ def update_operator_delivery_location(
             raise CommerceError("NOT_FOUND", "Assigned delivery partner not found.", status_code=404)
 
         now = utc_now()
+        # SECURITY: Never trust a client claim of hardware-verified GPS.
+        # Non-simulated submissions are always recorded as server-controlled "operator_reported".
+        norm_source = "simulated" if source == "simulated" else "operator_reported"
         partner.current_latitude = round(float(latitude), 6)
         partner.current_longitude = round(float(longitude), 6)
+        partner.location_source = norm_source
+        partner.location_accuracy_meters = (
+            float(accuracy_meters)
+            if (norm_source == "operator_reported" and accuracy_meters is not None)
+            else None
+        )
+        partner.location_updated_at = now
         partner.updated_at = now
         rem_km = haversine_km(
             partner.current_latitude,
@@ -658,10 +681,45 @@ def update_operator_delivery_location(
         )  # type: ignore[assignment]
         delivery.updated_at = now
         session.commit()
-
-        norm_source = "gps" if source == "gps" else "simulated"
-        _location_metadata[delivery.id] = (norm_source, accuracy_meters)
         tracking_bus.publish(order.id, "location_update")
+    except CommerceError:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        raise
+
+    loaded = session.scalar(
+        select(Delivery).options(joinedload(Delivery.partner)).where(Delivery.id == delivery_id)
+    )
+    assert loaded is not None
+    return _delivery_view(loaded, order=order)
+
+
+def stop_operator_delivery_location(
+    session: Session,
+    delivery_id: uuid.UUID,
+) -> DeliveryView:
+    """Clear operator-reported live location sharing for an active delivery."""
+    try:
+        delivery, order = _load_delivery_for_transition(session, delivery_id)
+        if delivery.status not in ACTIVE_DELIVERY_STATUSES or not delivery.delivery_partner_id:
+            raise CommerceError(
+                "INVALID_DELIVERY_STATE",
+                f"Stop-sharing requires an active delivery (current: '{delivery.status}').",
+                status_code=409,
+            )
+        partner = session.get(DeliveryPartner, delivery.delivery_partner_id)
+        if partner is None:
+            raise CommerceError("NOT_FOUND", "Assigned delivery partner not found.", status_code=404)
+        now = utc_now()
+        partner.location_source = "simulated"
+        partner.location_accuracy_meters = None
+        partner.location_updated_at = now
+        partner.updated_at = now
+        delivery.updated_at = now
+        session.commit()
+        tracking_bus.publish(order.id, "location_stopped")
     except CommerceError:
         session.rollback()
         raise
@@ -708,8 +766,10 @@ def complete_delivery(session: Session, delivery_id: uuid.UUID) -> DeliveryView:
             partner.status = "AVAILABLE"
             partner.current_latitude = delivery.destination_latitude
             partner.current_longitude = delivery.destination_longitude
+            partner.location_source = "simulated"
+            partner.location_accuracy_meters = None
+            partner.location_updated_at = now
             partner.updated_at = now
-        _location_metadata.pop(delivery.id, None)
         session.commit()
         tracking_bus.publish(order.id, "delivery_completed")
     except CommerceError:
@@ -971,6 +1031,7 @@ def build_order_tracking_snapshot(
     )
     partner = delivery.partner if delivery is not None else None
     payment = get_primary_payment_for_order(session, order.id)
+    refund = get_latest_refund_for_order(session, order.id)
 
     pickup_lat = (
         delivery.pickup_latitude
@@ -1018,9 +1079,46 @@ def build_order_tracking_snapshot(
         order.delivery_longitude,
         steps=10,
     )
-    loc_meta = _location_metadata.get(delivery.id) if delivery is not None else None
-    is_live_gps = bool(loc_meta is not None and loc_meta[0] == "gps")
-    accuracy_m = loc_meta[1] if loc_meta is not None else None
+    now_utc = utc_now()
+    raw_source = (
+        "operator_reported"
+        if (partner is not None and partner.location_source == "operator_reported")
+        else "simulated"
+    )
+    loc_updated_at = partner.location_updated_at if partner is not None else None
+    is_active_del = delivery is not None and delivery.status in ACTIVE_DELIVERY_STATUSES
+    is_stale = False
+    is_fresh_operator_reported = False
+    if raw_source == "operator_reported" and is_active_del:
+        if loc_updated_at is None:
+            is_stale = True
+        else:
+            age_seconds = (now_utc - ensure_utc(loc_updated_at)).total_seconds()
+            if age_seconds <= settings.gps_freshness_seconds:
+                is_fresh_operator_reported = True
+            else:
+                is_stale = True
+
+    accuracy_m = (
+        partner.location_accuracy_meters
+        if (partner is not None and is_fresh_operator_reported)
+        else None
+    )
+    if is_fresh_operator_reported:
+        mode_label = "OPERATOR-REPORTED LOCATION (UNATTESTED)"
+        disclosure = (
+            "Browser-reported operator location (unattested — not hardware-verified GPS)."
+        )
+    elif is_stale:
+        mode_label = "SIMULATED / STALE LOCATION"
+        disclosure = (
+            "Last operator-reported location is stale — not live or hardware-verified GPS."
+        )
+    else:
+        mode_label = "SIMULATED DEMO TRACKING"
+        disclosure = (
+            "Simulated demo tracking & curved route — not live GPS or real road routing."
+        )
 
     # Only include the delivery address for the owning customer / authorized operator.
     return OrderTrackingSnapshot(
@@ -1032,6 +1130,9 @@ def build_order_tracking_snapshot(
         is_paid=bool(
             payment is not None and payment.status == "CAPTURED" and payment.signature_verified
         ),
+        refund_id=refund.id if refund else None,
+        refund_status=refund.status if refund else None,  # type: ignore[arg-type]
+        refund_amount=money(refund.amount) if refund else None,
         subtotal=money(order.subtotal),
         delivery_fee=money(order.delivery_fee),
         total=money(order.total),
@@ -1075,30 +1176,56 @@ def build_order_tracking_snapshot(
         estimated_delivery_time=delivery.estimated_delivery_time if delivery else None,
         timeline=timeline_steps,
         timeline_is_legacy=is_legacy,
-        is_demo=not is_live_gps,
-        is_live_gps=is_live_gps,
+        is_demo=not is_fresh_operator_reported,
+        is_live_gps=is_fresh_operator_reported,
+        location_source=raw_source,  # type: ignore[arg-type]
+        location_stale=is_stale,
         location_accuracy_meters=accuracy_m,
-        tracking_mode_label="LIVE COURIER GPS" if is_live_gps else "SIMULATED DEMO TRACKING",
-        simulation_disclosure=(
-            "Live courier device GPS location."
-            if is_live_gps
-            else "Simulated demo tracking & curved route — not live GPS or real road routing."
-        ),
+        location_updated_at=loc_updated_at,
+        tracking_mode_label=mode_label,
+        simulation_disclosure=disclosure,
     )
 
 
-def list_delivery_partners(session: Session) -> list[DeliveryPartnerView]:
-    rows = list(session.scalars(select(DeliveryPartner).order_by(DeliveryPartner.city, DeliveryPartner.id)).all())
+def list_delivery_partners(
+    session: Session,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[DeliveryPartnerView]:
+    bounded_limit = max(1, min(100, int(limit)))
+    bounded_offset = max(0, int(offset))
+    rows = list(
+        session.scalars(
+            select(DeliveryPartner)
+            .order_by(DeliveryPartner.city.asc(), DeliveryPartner.id.asc())
+            .limit(bounded_limit)
+            .offset(bounded_offset)
+        ).all()
+    )
     return [_partner_view(r) for r in rows]
 
 
-def list_delivery_dashboard(session: Session) -> DeliveryDashboardResponse:
-    partners = list_delivery_partners(session)
+def list_delivery_dashboard(
+    session: Session,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> DeliveryDashboardResponse:
+    bounded_limit = max(1, min(100, int(limit)))
+    bounded_offset = max(0, int(offset))
+
+    total_partners = int(session.scalar(select(func.count(DeliveryPartner.id))) or 0)
+    total_deliveries = int(session.scalar(select(func.count(Delivery.id))) or 0)
+
+    partners = list_delivery_partners(session, limit=bounded_limit, offset=bounded_offset)
     deliveries_raw = list(
         session.scalars(
             select(Delivery)
             .options(joinedload(Delivery.partner))
-            .order_by(Delivery.created_at.desc())
+            .order_by(Delivery.created_at.desc(), Delivery.id.desc())
+            .limit(bounded_limit)
+            .offset(bounded_offset)
         ).all()
     )
     order_ids = [d.order_id for d in deliveries_raw]
@@ -1114,11 +1241,19 @@ def list_delivery_dashboard(session: Session) -> DeliveryDashboardResponse:
         orders_map = {o.id: o for o in orders}
 
     views = [_delivery_view(d, order=orders_map.get(d.order_id)) for d in deliveries_raw]
+    has_more = (bounded_offset + len(views) < total_deliveries) or (
+        bounded_offset + len(partners) < total_partners
+    )
     return DeliveryDashboardResponse(
         partners=partners,
         deliveries=views,
         pending_assignments=[v for v in views if v.status == "PENDING_ASSIGNMENT"],
         active_deliveries=[v for v in views if v.status in {"ASSIGNED", "PICKED_UP", "IN_TRANSIT"}],
         completed_deliveries=[v for v in views if v.status in {"DELIVERED", "CANCELLED"}],
+        total_partners=total_partners,
+        total_deliveries=total_deliveries,
+        limit=bounded_limit,
+        offset=bounded_offset,
+        has_more=has_more,
         is_demo=True,
     )

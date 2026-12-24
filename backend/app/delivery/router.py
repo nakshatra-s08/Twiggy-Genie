@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user, require_delivery_operator
@@ -29,6 +29,7 @@ from app.delivery.service import (
     list_delivery_partners,
     pickup_delivery,
     start_delivery,
+    stop_operator_delivery_location,
     update_operator_delivery_location,
 )
 
@@ -41,22 +42,26 @@ router = APIRouter(prefix="/api/deliveries", tags=["Delivery Operations"])
     summary="List delivery partners, pending assignments, active, and completed deliveries (demo ops)",
 )
 def read_delivery_dashboard(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     _operator: User = Depends(require_delivery_operator),
     db: Session = Depends(get_db),
 ) -> DeliveryDashboardResponse:
-    return list_delivery_dashboard(db)
+    return list_delivery_dashboard(db, limit=limit, offset=offset)
 
 
 @router.get(
     "/partners",
     response_model=list[DeliveryPartnerView],
-    summary="List simulated demo delivery partners",
+    summary="List simulated demo delivery partners (paginated)",
 )
 def read_partners(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     _operator: User = Depends(require_delivery_operator),
     db: Session = Depends(get_db),
 ) -> list[DeliveryPartnerView]:
-    return list_delivery_partners(db)
+    return list_delivery_partners(db, limit=limit, offset=offset)
 
 
 @router.get(
@@ -163,6 +168,19 @@ def update_delivery_location(
         accuracy_meters=payload.accuracy_meters,
         source=payload.source,
     )
+
+
+@router.post(
+    "/{delivery_id}/location/stop",
+    response_model=DeliveryView,
+    summary="Stop sharing operator-reported location and revert active delivery to simulated mode",
+)
+def stop_delivery_location(
+    delivery_id: uuid.UUID,
+    _operator: User = Depends(require_delivery_operator),
+    db: Session = Depends(get_db),
+) -> DeliveryView:
+    return stop_operator_delivery_location(db, delivery_id)
 
 
 @router.post(

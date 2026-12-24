@@ -19,9 +19,11 @@ class _Subscription:
 class TrackingEventBus:
     """Lightweight per-order pub/sub broker for authenticated SSE streams.
 
-    NOTE: Designed for a single-process modular monolith (Phase 8 prototype).
-    Horizontal multi-worker deployments should swap this behind the same interface
-    for Redis Pub/Sub or PostgreSQL LISTEN/NOTIFY.
+    NOTE: Designed for a single-worker modular monolith by default. When running
+    multiple workers, ``stream_order_events`` also falls back to periodic DB polling
+    controlled by ``SSE_DB_POLL_SECONDS`` so cross-worker updates are still delivered
+    without requiring Redis. For large horizontal scale, swap this broker behind the
+    same interface for Redis Pub/Sub or PostgreSQL LISTEN/NOTIFY.
     """
 
     def __init__(self) -> None:

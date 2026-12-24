@@ -34,8 +34,11 @@ def _login(client: TestClient, email: str, password: str) -> str:
 
 
 def _make_customer(client: TestClient, *, diet: str = "veg", city: str = "Bengaluru") -> str:
+    import os
+
     r = client.post(
         "/api/eval/token",
+        headers={"X-Eval-Key": os.environ["EVAL_API_KEY"]},
         json={"diet": diet, "allergens": [], "city": city, "budget": 600},
     )
     assert r.status_code == 200, r.text
@@ -85,15 +88,29 @@ def _veg_dish(session: Session, rid: str = "R001") -> Dish:
 
 @pytest.fixture()
 def trk_env(client: TestClient, user_clean_db: Session) -> dict[str, str]:
-    seed_operations(user_clean_db, reset_partner_status=True)
+    import secrets
+
+    pw_r1 = secrets.token_urlsafe(16)
+    pw_r2 = secrets.token_urlsafe(16)
+    pw_del = secrets.token_urlsafe(16)
+    seed_operations(
+        user_clean_db,
+        reset_partner_status=True,
+        app_env="test",
+        password_overrides={
+            "DEMO_OPERATOR_R001_PASSWORD": pw_r1,
+            "DEMO_OPERATOR_R002_PASSWORD": pw_r2,
+            "DEMO_DELIVERY_OPERATOR_PASSWORD": pw_del,
+        },
+    )
     r1 = user_clean_db.get(Restaurant, "R001")
     if r1 is not None and not r1.is_open:
         r1.is_open = True
     user_clean_db.commit()
     return {
-        "op_r001": _login(client, "operator.r001@twiggy-demo.example.com", "DemoOp!R001"),
-        "op_r002": _login(client, "operator.r002@twiggy-demo.example.com", "DemoOp!R002"),
-        "delivery_ops": _login(client, "delivery.ops@twiggy-demo.example.com", "DemoDelivery!2026"),
+        "op_r001": _login(client, "operator.r001@twiggy-demo.example.com", pw_r1),
+        "op_r002": _login(client, "operator.r002@twiggy-demo.example.com", pw_r2),
+        "delivery_ops": _login(client, "delivery.ops@twiggy-demo.example.com", pw_del),
         "cust_a": _make_customer(client),
         "cust_b": _make_customer(client),
     }
@@ -411,7 +428,8 @@ def test_location_confirmation_waypoints_and_operator_gps_updates(
     assert gps_ok.status_code == 200, gps_ok.text
     snap_gps = client.get(f"/api/orders/{c_oid}/tracking", headers=_auth(trk_env["cust_a"])).json()
     assert snap_gps["is_live_gps"] is True
-    assert snap_gps["tracking_mode_label"] == "LIVE COURIER GPS"
+    assert snap_gps["location_source"] == "operator_reported"
+    assert snap_gps["tracking_mode_label"] == "OPERATOR-REPORTED LOCATION (UNATTESTED)"
     assert snap_gps["location_accuracy_meters"] == pytest.approx(14.5, abs=0.1)
 
     # After completion, further GPS updates are rejected cleanly.

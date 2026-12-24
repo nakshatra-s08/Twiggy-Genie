@@ -47,6 +47,9 @@ class DeliveryPartnerView(BaseModel):
     status: PartnerStatusType
     current_latitude: float
     current_longitude: float
+    location_source: Literal["simulated", "operator_reported"] = "simulated"
+    location_accuracy_meters: float | None = None
+    location_updated_at: datetime | None = None
     is_demo: bool = True
     updated_at: datetime
 
@@ -124,6 +127,9 @@ class OrderTrackingSnapshot(BaseModel):
     order_status: str
     payment_status: str | None = None
     is_paid: bool = False
+    refund_id: uuid.UUID | None = None
+    refund_status: Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"] | None = None
+    refund_amount: Decimal | None = None
     subtotal: Decimal
     delivery_fee: Decimal
     total: Decimal
@@ -156,7 +162,10 @@ class OrderTrackingSnapshot(BaseModel):
     timeline_is_legacy: bool = False
     is_demo: bool = True
     is_live_gps: bool = False
+    location_source: Literal["simulated", "operator_reported"] = "simulated"
+    location_stale: bool = False
     location_accuracy_meters: float | None = None
+    location_updated_at: datetime | None = None
     tracking_mode_label: str = "SIMULATED DEMO TRACKING"
     simulation_disclosure: str = "Simulated demo delivery coordinates — not live GPS tracking."
 
@@ -193,7 +202,7 @@ class DeliveryLocationUpdateRequest(BaseModel):
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
     accuracy_meters: float | None = Field(default=None, ge=0.0, le=100000.0)
-    source: Literal["gps", "simulated"] = "gps"
+    source: Literal["gps", "operator_reported", "simulated"] = "operator_reported"
 
 
 class RestaurantReadyResponse(BaseModel):
@@ -209,4 +218,9 @@ class DeliveryDashboardResponse(BaseModel):
     pending_assignments: list[DeliveryView]
     active_deliveries: list[DeliveryView]
     completed_deliveries: list[DeliveryView]
+    total_partners: int = 0
+    total_deliveries: int = 0
+    limit: int = 50
+    offset: int = 0
+    has_more: bool = False
     is_demo: bool = True
