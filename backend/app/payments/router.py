@@ -15,10 +15,18 @@ from app.payments.schemas import (
     CreatePaymentRequest,
     CreatePaymentResponse,
     PaymentView,
+    RefundRequest,
+    RefundView,
     VerifyPaymentRequest,
     WebhookAckResponse,
 )
-from app.payments.service import create_payment, get_payment, process_webhook, verify_payment
+from app.payments.service import (
+    create_payment,
+    get_payment,
+    initiate_or_retry_refund,
+    process_webhook,
+    verify_payment,
+)
 
 router = APIRouter(prefix="/api/payments", tags=["Payments"])
 
@@ -95,3 +103,26 @@ def read_payment(
     db: Session = Depends(get_db),
 ) -> PaymentView:
     return get_payment(db, current_user.id, payment_id)
+
+
+@router.post(
+    "/{payment_id}/refund",
+    response_model=RefundView,
+    status_code=status.HTTP_200_OK,
+    summary="Initiate or retry an idempotent refund for a CANCELLED or REJECTED captured order",
+)
+def request_payment_refund(
+    payment_id: uuid.UUID,
+    payload: RefundRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> RefundView:
+    reason = payload.reason if payload is not None else None
+    return initiate_or_retry_refund(
+        db,
+        payment_id=payment_id,
+        actor=current_user,
+        settings=settings,
+        reason=reason,
+    )

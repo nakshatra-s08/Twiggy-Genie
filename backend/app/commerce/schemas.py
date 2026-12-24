@@ -247,6 +247,15 @@ class OrderView(BaseModel):
         "REFUNDED",
     ] | None = None
     is_paid: bool = False
+    refund_id: uuid.UUID | None = None
+    refund_status: Literal[
+        "PENDING",
+        "PROCESSING",
+        "COMPLETED",
+        "FAILED",
+    ] | None = None
+    refund_amount: Decimal | None = None
+    refund_failure_reason: str | None = None
     delivery_id: uuid.UUID | None = None
     delivery_status: str | None = None
     delivery_partner_name: str | None = None
@@ -264,11 +273,18 @@ class CancelOrderResult(BaseModel):
     status: Literal["CANCELLED"] = "CANCELLED"
     cancelled_at: datetime
     reason: str | None = None
+    refund_id: uuid.UUID | None = None
+    refund_status: Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"] | None = None
+    refund_amount: Decimal | None = None
 
 
 class OrderListResult(BaseModel):
     total: int
     orders: list[OrderView]
+    total_count: int | None = None
+    limit: int = 50
+    offset: int = 0
+    has_more: bool = False
 
 
 __all__ = [

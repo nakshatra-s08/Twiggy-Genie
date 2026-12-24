@@ -7,7 +7,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.commerce.cart import get_active_cart
@@ -32,7 +32,7 @@ from app.commerce.schemas import (
     OrderTimelineStep,
     OrderView,
 )
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.database.models import (
     Cart,
     CartItem,
@@ -44,7 +44,14 @@ from app.database.models import (
 )
 from app.delivery.events import tracking_bus
 from app.delivery.models import Delivery
-from app.payments.service import get_primary_payment_for_order, has_verified_captured_payment
+from app.payments.razorpay_client import RazorpayClientProtocol
+from app.payments.service import (
+    dispatch_pending_refund,
+    ensure_refund_obligations_for_order,
+    get_latest_refund_for_order,
+    get_primary_payment_for_order,
+    has_verified_captured_payment,
+)
 
 ORDER_LIFECYCLE_SEQUENCE: tuple[str, ...] = (
     "PLACED",
@@ -473,6 +480,10 @@ def build_order_view(order: Order, *, session: Session | None = None) -> OrderVi
     payment_id: uuid.UUID | None = None
     payment_status: str | None = None
     is_paid = False
+    refund_id: uuid.UUID | None = None
+    refund_status: str | None = None
+    refund_amount: Decimal | None = None
+    refund_failure_reason: str | None = None
     delivery_id: uuid.UUID | None = None
     delivery_status: str | None = None
     delivery_partner_name: str | None = None
@@ -486,6 +497,12 @@ def build_order_view(order: Order, *, session: Session | None = None) -> OrderVi
                 primary_payment.status == "CAPTURED"
                 and primary_payment.signature_verified is True
             )
+        latest_refund = get_latest_refund_for_order(session, order.id)
+        if latest_refund is not None:
+            refund_id = latest_refund.id
+            refund_status = latest_refund.status
+            refund_amount = money(latest_refund.amount)
+            refund_failure_reason = latest_refund.failure_reason
         delivery = session.scalar(
             select(Delivery)
             .options(joinedload(Delivery.partner))
@@ -536,6 +553,10 @@ def build_order_view(order: Order, *, session: Session | None = None) -> OrderVi
         payment_id=payment_id,
         payment_status=payment_status,  # type: ignore[arg-type]
         is_paid=is_paid,
+        refund_id=refund_id,
+        refund_status=refund_status,  # type: ignore[arg-type]
+        refund_amount=refund_amount,
+        refund_failure_reason=refund_failure_reason,
         delivery_id=delivery_id,
         delivery_status=delivery_status,
         delivery_partner_name=delivery_partner_name,
@@ -758,8 +779,16 @@ def cancel_order(
     order_id: uuid.UUID,
     *,
     reason: str | None = None,
+    settings: Settings | None = None,
+    razorpay_client: RazorpayClientProtocol | None = None,
 ) -> CancelOrderResult:
-    """Cancel an order owned by the authenticated user only if status allows cancellation."""
+    """Cancel an order owned by the authenticated user only if status allows cancellation.
+
+    If a signature-verified CAPTURED payment exists, a PENDING refund row is persisted
+    atomically with the cancellation and dispatched outside the DB transaction so gateway
+    outages never lose the refund obligation or roll back the cancellation.
+    """
+    pending_refund_ids: list[uuid.UUID] = []
     try:
         stmt = select(Order).where(Order.id == order_id, Order.user_id == user_id)
         if _is_postgres(session):
@@ -788,6 +817,14 @@ def cancel_order(
         if delivery is not None and delivery.status in {"PENDING_ASSIGNMENT", "ASSIGNED"}:
             delivery.status = "CANCELLED"
             delivery.updated_at = now
+        # Canonical lock order: Order (held) -> Payment(s) -> Refund(s) across ALL captured attempts.
+        pending_refund_ids = ensure_refund_obligations_for_order(
+            session,
+            order=order,
+            reason=order.cancel_reason,
+            initiated_by="customer_cancel",
+            actor=f"user:{user_id}",
+        )
         session.commit()
         tracking_bus.publish(order.id, "order_cancelled")
     except CommerceError:
@@ -797,11 +834,32 @@ def cancel_order(
         session.rollback()
         raise
 
+    primary_refund_id: uuid.UUID | None = pending_refund_ids[0] if pending_refund_ids else None
+    refund_status: str | None = None
+    refund_amount: Decimal | None = None
+    if pending_refund_ids:
+        eff_settings = settings if settings is not None else get_settings()
+        for rid in pending_refund_ids:
+            dispatched = dispatch_pending_refund(
+                session,
+                rid,
+                eff_settings,
+                razorpay_client=razorpay_client,
+                worker_id="customer_cancel",
+            )
+            if dispatched is not None and rid == primary_refund_id:
+                refund_status = dispatched.status
+                refund_amount = money(dispatched.amount)
+        tracking_bus.publish(order.id, "refund_updated")
+
     return CancelOrderResult(
         order_id=order.id,
         status="CANCELLED",
         cancelled_at=order.cancelled_at,  # type: ignore[arg-type]
         reason=order.cancel_reason,
+        refund_id=primary_refund_id,
+        refund_status=refund_status,  # type: ignore[arg-type]
+        refund_amount=refund_amount,
     )
 
 
@@ -935,8 +993,14 @@ def list_restaurant_orders(
     restaurant_id: str,
     *,
     category: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
 ) -> OrderListResult:
-    """List orders strictly scoped to the authenticated operator's restaurant_id."""
+    """List orders strictly scoped to the authenticated operator's restaurant_id (paginated)."""
+    bounded_limit = max(1, min(100, int(limit)))
+    bounded_offset = max(0, int(offset))
+
+    count_stmt = select(func.count(Order.id)).where(Order.restaurant_id == restaurant_id)
     stmt = (
         select(Order)
         .options(joinedload(Order.items), joinedload(Order.restaurant))
@@ -945,11 +1009,22 @@ def list_restaurant_orders(
     if category:
         allowed = _RESTAURANT_CATEGORY_STATUSES.get(category.strip().lower())
         if allowed:
+            count_stmt = count_stmt.where(Order.status.in_(allowed))
             stmt = stmt.where(Order.status.in_(allowed))
-    stmt = stmt.order_by(Order.created_at.desc())
+
+    total_count = int(session.scalar(count_stmt) or 0)
+    stmt = (
+        stmt.order_by(Order.created_at.desc(), Order.id.desc())
+        .limit(bounded_limit)
+        .offset(bounded_offset)
+    )
     orders = list(session.scalars(stmt).unique().all())
     return OrderListResult(
         total=len(orders),
+        total_count=total_count,
+        limit=bounded_limit,
+        offset=bounded_offset,
+        has_more=(bounded_offset + len(orders)) < total_count,
         orders=[build_order_view(order, session=session) for order in orders],
     )
 
@@ -995,14 +1070,21 @@ def reject_restaurant_order(
     order_id: uuid.UUID,
     *,
     reason: str,
+    settings: Settings | None = None,
+    razorpay_client: RazorpayClientProtocol | None = None,
 ) -> OrderView:
-    """Reject an eligible PLACED order owned by the operator's restaurant."""
+    """Reject an eligible PLACED order owned by the operator's restaurant.
+
+    Atomically records a PENDING refund if a verified CAPTURED payment exists, then
+    dispatches the refund to Razorpay after commit.
+    """
     cleaned_reason = reason.strip()
     if len(cleaned_reason) < 2:
         raise CommerceError(
             "VALIDATION_ERROR", "A rejection reason is required.", status_code=422
         )
 
+    pending_refund_ids: list[uuid.UUID] = []
     try:
         stmt = select(Order).where(Order.id == order_id, Order.restaurant_id == restaurant_id)
         if _is_postgres(session):
@@ -1040,6 +1122,14 @@ def reject_restaurant_order(
         if delivery is not None and delivery.status in {"PENDING_ASSIGNMENT", "ASSIGNED"}:
             delivery.status = "CANCELLED"
             delivery.updated_at = now
+        # Canonical lock order: Order (held) -> Payment(s) -> Refund(s) across ALL captured attempts.
+        pending_refund_ids = ensure_refund_obligations_for_order(
+            session,
+            order=order,
+            reason=cleaned_reason,
+            initiated_by="restaurant_reject",
+            actor=f"restaurant:{restaurant_id}",
+        )
         session.commit()
         tracking_bus.publish(order.id, "order_rejected")
     except CommerceError:
@@ -1048,6 +1138,18 @@ def reject_restaurant_order(
     except Exception:
         session.rollback()
         raise
+
+    if pending_refund_ids:
+        eff_settings = settings if settings is not None else get_settings()
+        for rid in pending_refund_ids:
+            dispatch_pending_refund(
+                session,
+                rid,
+                eff_settings,
+                razorpay_client=razorpay_client,
+                worker_id=f"restaurant_reject:{restaurant_id}",
+            )
+        tracking_bus.publish(order.id, "refund_updated")
 
     loaded = session.scalar(
         select(Order)

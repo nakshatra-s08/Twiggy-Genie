@@ -135,9 +135,10 @@ def cancel_user_order(
     payload: CancelOrderRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> CancelOrderResult:
     reason = payload.reason if payload is not None else None
-    return cancel_order(db, current_user.id, order_id, reason=reason)
+    return cancel_order(db, current_user.id, order_id, reason=reason, settings=settings)
 
 
 @router.get(
@@ -170,8 +171,26 @@ async def stream_order_events(
     user_id = current_user.id
     session_factory = get_session_factory()
 
+    def _snapshot_sig(snap: OrderTrackingSnapshot) -> tuple:
+        return (
+            snap.order_status,
+            snap.updated_at.isoformat() if snap.updated_at else "",
+            snap.delivery_status,
+            snap.simulated_latitude,
+            snap.simulated_longitude,
+            snap.is_live_gps,
+            snap.location_source,
+            snap.location_stale,
+            snap.payment_status,
+            snap.refund_status,
+        )
+
     async def event_generator():
         queue, sub = tracking_bus.subscribe(order_id)
+        poll_seconds = settings.sse_db_poll_seconds
+        wait_timeout = poll_seconds if poll_seconds > 0 else 15.0
+        last_sig = _snapshot_sig(initial_snapshot)
+        poll_seq = 0
         try:
             init_payload = initial_snapshot.model_dump(mode="json")
             yield f"id: 0\nevent: snapshot\ndata: {json.dumps(init_payload)}\n\n"
@@ -181,10 +200,29 @@ async def stream_order_events(
             while True:
                 if await request.is_disconnected():
                     break
+                event: dict | None = None
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    event = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
                 except TimeoutError:
-                    yield ": keepalive\n\n"
+                    if poll_seconds <= 0:
+                        yield ": keepalive\n\n"
+                        continue
+                    # M3 multi-worker fallback: poll authoritative DB state when no local bus event arrived.
+                    with session_factory() as fresh_db:
+                        fresh_user = fresh_db.get(User, user_id)
+                        if fresh_user is None or not fresh_user.is_active:
+                            break
+                        snap = build_order_tracking_snapshot(fresh_db, order_id, fresh_user, settings)
+                    cur_sig = _snapshot_sig(snap)
+                    if cur_sig == last_sig:
+                        yield ": keepalive\n\n"
+                        continue
+                    last_sig = cur_sig
+                    poll_seq += 1
+                    payload = snap.model_dump(mode="json")
+                    yield f"id: db-{poll_seq}\nevent: tracking\ndata: {json.dumps(payload)}\n\n"
+                    if snap.order_status in {"DELIVERED", "CANCELLED", "REJECTED"}:
+                        break
                     continue
 
                 with session_factory() as fresh_db:
@@ -192,6 +230,7 @@ async def stream_order_events(
                     if fresh_user is None or not fresh_user.is_active:
                         break
                     snap = build_order_tracking_snapshot(fresh_db, order_id, fresh_user, settings)
+                last_sig = _snapshot_sig(snap)
                 payload = snap.model_dump(mode="json")
                 evt_id = event.get("event_id", "0")
                 yield f"id: {evt_id}\nevent: tracking\ndata: {json.dumps(payload)}\n\n"

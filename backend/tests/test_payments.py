@@ -93,8 +93,11 @@ def _auth_header(token: str) -> dict[str, str]:
 
 
 def _make_user_token(client: TestClient, *, diet: str = "veg") -> str:
+    import os
+
     resp = client.post(
         "/api/eval/token",
+        headers={"X-Eval-Key": os.environ["EVAL_API_KEY"]},
         json={"diet": diet, "allergens": [], "city": "Bengaluru", "budget": 600},
     )
     assert resp.status_code == 200, resp.text
@@ -714,6 +717,7 @@ def test_authorized_cannot_enter_processing_and_refund_webhook_transitions(
                         "id": "rfnd_001",
                         "payment_id": "pay_auth_001",
                         "amount": created["amount_paise"],
+                        "currency": "INR",
                     }
                 }
             },
@@ -735,9 +739,10 @@ def test_authorized_cannot_enter_processing_and_refund_webhook_transitions(
 def test_missing_razorpay_credentials_return_503(
     client: TestClient, user_clean_db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("RAZORPAY_KEY_ID", raising=False)
-    monkeypatch.delenv("RAZORPAY_KEY_SECRET", raising=False)
-    monkeypatch.delenv("RAZORPAY_WEBHOOK_SECRET", raising=False)
+    # Override with empty strings so values in local backend/.env do not leak into this test.
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "")
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "")
     get_settings.cache_clear()
     try:
         tok = _make_user_token(client)

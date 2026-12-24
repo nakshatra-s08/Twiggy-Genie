@@ -38,6 +38,17 @@ class GatewayPayment:
     error_description: str | None = None
 
 
+@dataclass(frozen=True)
+class GatewayRefund:
+    id: str
+    payment_id: str
+    amount_paise: int
+    currency: str
+    status: str
+    receipt: str | None = None
+    notes: dict[str, str] | None = None
+
+
 class RazorpayClientProtocol(Protocol):
     key_id: str
 
@@ -51,6 +62,21 @@ class RazorpayClientProtocol(Protocol):
     ) -> GatewayOrder: ...
 
     def fetch_payment(self, payment_id: str) -> GatewayPayment: ...
+
+    def fetch_order_payments(self, order_id: str) -> list[GatewayPayment]: ...
+
+    def create_refund(
+        self,
+        *,
+        payment_id: str,
+        amount_paise: int,
+        receipt: str,
+        notes: dict[str, str] | None = None,
+    ) -> GatewayRefund: ...
+
+    def fetch_refund(self, payment_id: str, refund_id: str) -> GatewayRefund: ...
+
+    def fetch_payment_refunds(self, payment_id: str) -> list[GatewayRefund]: ...
 
 
 def compute_payment_signature(
@@ -216,6 +242,89 @@ class RazorpayHttpClient:
                 else None
             ),
         )
+
+    def fetch_order_payments(self, order_id: str) -> list[GatewayPayment]:
+        data = self._request("GET", f"/orders/{order_id}/payments")
+        items = data.get("items") or []
+        results: list[GatewayPayment] = []
+        for item in items:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            results.append(
+                GatewayPayment(
+                    id=str(item["id"]),
+                    order_id=str(item["order_id"]) if item.get("order_id") is not None else order_id,
+                    amount_paise=int(item.get("amount", 0)),
+                    currency=str(item.get("currency", "INR")).upper(),
+                    status=str(item.get("status", "")).lower(),
+                    error_description=(
+                        str(item["error_description"])[:240]
+                        if item.get("error_description")
+                        else None
+                    ),
+                )
+            )
+        return results
+
+    def create_refund(
+        self,
+        *,
+        payment_id: str,
+        amount_paise: int,
+        receipt: str,
+        notes: dict[str, str] | None = None,
+    ) -> GatewayRefund:
+        payload: dict[str, Any] = {
+            "amount": amount_paise,
+            "receipt": receipt[:40],
+        }
+        if notes:
+            payload["notes"] = notes
+        data = self._request("POST", f"/payments/{payment_id}/refund", json_body=payload)
+        raw_notes = data.get("notes") if isinstance(data.get("notes"), dict) else None
+        return GatewayRefund(
+            id=str(data["id"]),
+            payment_id=str(data.get("payment_id", payment_id)),
+            amount_paise=int(data.get("amount", amount_paise)),
+            currency=str(data.get("currency", "INR")).upper(),
+            status=str(data.get("status", "pending")).lower(),
+            receipt=str(data["receipt"]) if data.get("receipt") else None,
+            notes={str(k): str(v) for k, v in raw_notes.items()} if raw_notes else None,
+        )
+
+    def fetch_refund(self, payment_id: str, refund_id: str) -> GatewayRefund:
+        data = self._request("GET", f"/payments/{payment_id}/refunds/{refund_id}")
+        raw_notes = data.get("notes") if isinstance(data.get("notes"), dict) else None
+        return GatewayRefund(
+            id=str(data["id"]),
+            payment_id=str(data.get("payment_id", payment_id)),
+            amount_paise=int(data.get("amount", 0)),
+            currency=str(data.get("currency", "INR")).upper(),
+            status=str(data.get("status", "")).lower(),
+            receipt=str(data["receipt"]) if data.get("receipt") else None,
+            notes={str(k): str(v) for k, v in raw_notes.items()} if raw_notes else None,
+        )
+
+    def fetch_payment_refunds(self, payment_id: str) -> list[GatewayRefund]:
+        data = self._request("GET", f"/payments/{payment_id}/refunds")
+        items = data.get("items") or []
+        results: list[GatewayRefund] = []
+        for item in items:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            raw_notes = item.get("notes") if isinstance(item.get("notes"), dict) else None
+            results.append(
+                GatewayRefund(
+                    id=str(item["id"]),
+                    payment_id=str(item.get("payment_id", payment_id)),
+                    amount_paise=int(item.get("amount", 0)),
+                    currency=str(item.get("currency", "INR")).upper(),
+                    status=str(item.get("status", "")).lower(),
+                    receipt=str(item["receipt"]) if item.get("receipt") else None,
+                    notes={str(k): str(v) for k, v in raw_notes.items()} if raw_notes else None,
+                )
+            )
+        return results
 
 
 def build_razorpay_client(settings: Settings) -> RazorpayHttpClient:

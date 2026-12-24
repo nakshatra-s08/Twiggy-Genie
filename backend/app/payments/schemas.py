@@ -18,6 +18,13 @@ PaymentStatusType = Literal[
     "REFUNDED",
 ]
 
+RefundStatusType = Literal[
+    "PENDING",
+    "PROCESSING",
+    "COMPLETED",
+    "FAILED",
+]
+
 
 class CreatePaymentRequest(BaseModel):
     """Client requests payment creation by order_id ONLY — amount/currency are server-sourced."""
@@ -81,8 +88,40 @@ class PaymentView(BaseModel):
     signature_verified: bool
     failure_reason: str | None = None
     order_status: str | None = None
+    refund_id: uuid.UUID | None = None
+    refund_status: RefundStatusType | None = None
+    refund_amount: Decimal | None = None
+    refund_failure_reason: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class RefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class RefundView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    payment_id: uuid.UUID
+    order_id: uuid.UUID
+    gateway: str
+    gateway_refund_id: str | None = None
+    amount: Decimal
+    currency: str
+    status: RefundStatusType
+    reason: str | None = None
+    failure_reason: str | None = None
+    initiated_by: str
+    attempt_count: int = 0
+    next_retry_at: datetime | None = None
+    last_attempt_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None
 
 
 class WebhookAckResponse(BaseModel):
@@ -90,3 +129,4 @@ class WebhookAckResponse(BaseModel):
     event_id: str
     event_type: str
     payment_status: PaymentStatusType | None = None
+    refund_status: RefundStatusType | None = None
