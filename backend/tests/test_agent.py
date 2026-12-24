@@ -83,8 +83,11 @@ def _auth(token: str) -> dict[str, str]:
 def _eval_token(
     client: TestClient, *, diet: str = "veg", allergens: list[str] | None = None, city: str = "Bengaluru"
 ) -> str:
+    import os
+
     resp = client.post(
         "/api/eval/token",
+        headers={"X-Eval-Key": os.environ["EVAL_API_KEY"]},
         json={"diet": diet, "allergens": allergens or [], "city": city, "budget": 500},
     )
     assert resp.status_code == 200, resp.text

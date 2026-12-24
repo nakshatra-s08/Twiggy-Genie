@@ -59,8 +59,11 @@ class _LiveServer:
 
 
 def _eval_token(base_url: str, *, diet: str = "veg", allergens: list[str] | None = None) -> str:
+    import os
+
     resp = httpx2.post(
         f"{base_url}/api/eval/token",
+        headers={"X-Eval-Key": os.environ["EVAL_API_KEY"]},
         json={"diet": diet, "allergens": allergens or [], "city": "Bengaluru", "budget": 500},
         timeout=15.0,
     )
@@ -112,8 +115,11 @@ def test_mcp_auth_rejects_missing_invalid_expired_and_inactive(
     assert r_expired.status_code == 401
 
     # Inactive user token
+    import os
+
     tok_resp = client.post(
         "/api/eval/token",
+        headers={"X-Eval-Key": os.environ["EVAL_API_KEY"]},
         json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
     )
     token = tok_resp.json()["token"]

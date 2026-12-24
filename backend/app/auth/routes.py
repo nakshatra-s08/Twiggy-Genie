@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
+from app.auth.rate_limit import check_db_rate_limit, get_client_ip
 from app.auth.schemas import AuthResponse, LoginRequest, MeResponse, SignupRequest, UserResponse
 from app.auth.service import (
     EmailAlreadyExistsError,
@@ -29,9 +30,24 @@ router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 )
 def signup(
     payload: SignupRequest,
+    request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthResponse:
+    if settings.auth_rate_limit_enabled:
+        allowed, retry_after = check_db_rate_limit(
+            db,
+            bucket="auth_signup",
+            client_key=get_client_ip(request, settings),
+            max_requests=settings.signup_rate_limit_per_minute,
+            window_seconds=60.0,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many signup attempts. Please try again later.",
+                headers={"Retry-After": str(retry_after)},
+            )
     try:
         token, user = signup_user(db, payload, settings)
     except EmailAlreadyExistsError as exc:
@@ -52,9 +68,24 @@ def signup(
 )
 def login(
     payload: LoginRequest,
+    request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthResponse:
+    if settings.auth_rate_limit_enabled:
+        allowed, retry_after = check_db_rate_limit(
+            db,
+            bucket="auth_login",
+            client_key=get_client_ip(request, settings),
+            max_requests=settings.login_rate_limit_per_minute,
+            window_seconds=60.0,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts. Please try again later.",
+                headers={"Retry-After": str(retry_after)},
+            )
     try:
         token, user = login_user(db, payload, settings)
     except InvalidCredentialsError as exc:

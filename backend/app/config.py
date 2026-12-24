@@ -52,6 +52,29 @@ class Settings(BaseSettings):
     eval_token_expire_minutes: int = Field(
         default=120, alias="EVAL_TOKEN_EXPIRE_MINUTES", gt=0
     )
+    eval_token_enabled: bool = Field(default=False, alias="EVAL_TOKEN_ENABLED")
+    eval_api_key: str | None = Field(default=None, alias="EVAL_API_KEY")
+    eval_max_accounts: int = Field(default=500, alias="EVAL_MAX_ACCOUNTS", ge=1)
+    eval_rate_limit_per_minute: int = Field(
+        default=10, alias="EVAL_RATE_LIMIT_PER_MINUTE", ge=1
+    )
+    eval_account_ttl_minutes: int = Field(
+        default=120, alias="EVAL_ACCOUNT_TTL_MINUTES", ge=1
+    )
+    auth_rate_limit_enabled: bool = Field(default=True, alias="AUTH_RATE_LIMIT_ENABLED")
+    signup_rate_limit_per_minute: int = Field(
+        default=10, alias="SIGNUP_RATE_LIMIT_PER_MINUTE", ge=1
+    )
+    login_rate_limit_per_minute: int = Field(
+        default=20, alias="LOGIN_RATE_LIMIT_PER_MINUTE", ge=1
+    )
+    sse_db_poll_seconds: float = Field(
+        default=2.0, alias="SSE_DB_POLL_SECONDS", ge=0.0, le=30.0
+    )
+    gps_freshness_seconds: int = Field(
+        default=60, alias="GPS_FRESHNESS_SECONDS", ge=5, le=3600
+    )
+    trusted_proxy_ips: str = Field(default="", alias="TRUSTED_PROXY_IPS")
     app_env: str = Field(default="development", alias="APP_ENV")
     cors_origins: str = Field(default="http://localhost:5173", alias="CORS_ORIGINS")
     dataset_dir: Path = Field(default=BACKEND_DIR / "data", alias="DATASET_DIR")
@@ -136,9 +159,91 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
+    @property
+    def trusted_proxy_list(self) -> list[str]:
+        return [item.strip() for item in self.trusted_proxy_ips.split(",") if item.strip()]
+
     def validate_runtime_security(self) -> None:
-        if self.app_env == "production" and len(self.jwt_secret_key) < 32:
-            raise ValueError("JWT_SECRET_KEY must be at least 32 characters in production")
+        if self.app_env != "production":
+            return
+
+        from urllib.parse import urlparse
+
+        # Reject SQLite in production.
+        if self.database_url.strip().lower().startswith("sqlite"):
+            raise ValueError("SQLite DATABASE_URL is not allowed in production")
+
+        lower_secret = self.jwt_secret_key.strip().lower()
+        weak_markers = (
+            "change-me",
+            "changeme",
+            "placeholder",
+            "replace-with",
+            "your-secret",
+            "dev-secret",
+            "test-secret",
+            "example",
+        )
+        if len(self.jwt_secret_key) < 32 or any(marker in lower_secret for marker in weak_markers):
+            raise ValueError(
+                "JWT_SECRET_KEY must be a strong, non-placeholder secret of at least 32 characters in production"
+            )
+
+        origins = self.cors_origin_list
+        if not origins or any(origin == "*" for origin in origins):
+            raise ValueError(
+                "CORS_ORIGINS must specify explicit allowed origins (never '*') in production"
+            )
+        for origin in origins:
+            parsed = urlparse(origin)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https":
+                raise ValueError(
+                    f"CORS_ORIGINS must use https:// in production (got '{origin}')"
+                )
+            if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+                raise ValueError(
+                    f"CORS_ORIGINS must not allow localhost/loopback origins in production (got '{origin}')"
+                )
+
+        has_rzp_id = bool((self.razorpay_key_id or "").strip())
+        has_rzp_secret = bool((self.razorpay_key_secret or "").strip())
+        if has_rzp_id != has_rzp_secret:
+            raise ValueError(
+                "RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must both be set together or both omitted"
+            )
+        if has_rzp_id and not (self.razorpay_webhook_secret or "").strip():
+            raise ValueError(
+                "RAZORPAY_WEBHOOK_SECRET is required when Razorpay credentials are configured in production"
+            )
+
+        if self.eval_token_enabled and len((self.eval_api_key or "").strip()) < 16:
+            raise ValueError(
+                "EVAL_API_KEY (at least 16 characters) is required when EVAL_TOKEN_ENABLED=true in production"
+            )
+
+        import hashlib
+        import os
+
+        # SHA-256 digests of retired legacy demo passwords so literals never stay in source.
+        banned_hashes = frozenset(
+            {
+                "b9c97969e5082e4d3ef6a6a8c67e5f6e86fdcfca9cb8272b7556b4d2553a1d73",
+                "d24ea05525096c1f2159a29368186df29172cc9bc183ff8b8a7d079f565772e5",
+                "d54df140b4ff25e363c9e95a3cb0d0e0a7c76d50d4d3ff36243be276645e2e66",
+            }
+        )
+
+        for env_name in (
+            "DEMO_OPERATOR_R001_PASSWORD",
+            "DEMO_OPERATOR_R002_PASSWORD",
+            "DEMO_DELIVERY_OPERATOR_PASSWORD",
+        ):
+            val = os.getenv(env_name, "").strip()
+            if val and hashlib.sha256(val.encode("utf-8")).hexdigest() in banned_hashes:
+                raise ValueError(
+                    f"{env_name} uses a retired default demo password and must be rotated in production"
+                )
 
 
 @lru_cache(maxsize=1)

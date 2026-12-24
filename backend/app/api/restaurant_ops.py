@@ -32,11 +32,19 @@ router = APIRouter(prefix="/api/restaurant/orders", tags=["Restaurant Operations
 )
 def read_operator_orders(
     category: RestaurantOrderCategory | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     operator: User = Depends(require_restaurant_operator),
     db: Session = Depends(get_db),
 ) -> OrderListResult:
     assert operator.restaurant_id is not None
-    return list_restaurant_orders(db, operator.restaurant_id, category=category)
+    return list_restaurant_orders(
+        db,
+        operator.restaurant_id,
+        category=category,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get(
@@ -77,9 +85,16 @@ def reject_order(
     payload: RejectOrderRequest,
     operator: User = Depends(require_restaurant_operator),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> OrderView:
     assert operator.restaurant_id is not None
-    return reject_restaurant_order(db, operator.restaurant_id, order_id, reason=payload.reason)
+    return reject_restaurant_order(
+        db,
+        operator.restaurant_id,
+        order_id,
+        reason=payload.reason,
+        settings=settings,
+    )
 
 
 @router.post(

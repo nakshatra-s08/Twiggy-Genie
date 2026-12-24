@@ -38,7 +38,13 @@ def _make_eval_token(
     }
     if budget is not None:
         payload["budget"] = budget
-    resp = client.post("/api/eval/token", json=payload)
+    import os
+
+    resp = client.post(
+        "/api/eval/token",
+        headers={"X-Eval-Key": os.environ["EVAL_API_KEY"]},
+        json=payload,
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()["token"]
 

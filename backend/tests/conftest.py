@@ -75,6 +75,11 @@ def alembic_config(test_db_url: str) -> Config:
     os.environ["DATABASE_URL"] = test_db_url
     os.environ["JWT_SECRET_KEY"] = secrets.token_urlsafe(32)
     os.environ["APP_ENV"] = "test"
+    os.environ["EVAL_TOKEN_ENABLED"] = "true"
+    os.environ["EVAL_API_KEY"] = secrets.token_urlsafe(24)
+    os.environ["EVAL_RATE_LIMIT_PER_MINUTE"] = "200"
+    os.environ["EVAL_MAX_ACCOUNTS"] = "500"
+    os.environ["AUTH_RATE_LIMIT_ENABLED"] = "false"
     return cfg
 
 
@@ -103,9 +108,9 @@ def migrated_engine(test_db_url: str, alembic_config: Config):
         with RestoreSession() as session:
             session.execute(
                 text(
-                    "TRUNCATE TABLE conversation_messages, conversations, "
+                    "TRUNCATE TABLE rate_limit_events, conversation_messages, conversations, "
                     "deliveries, delivery_partners, "
-                    "payment_webhook_events, payments, "
+                    "refund_audit_logs, refunds, payment_webhook_events, payments, "
                     "order_items, orders, confirmations, cart_items, carts, "
                     "user_profiles, users CASCADE"
                 )
@@ -154,19 +159,22 @@ def clean_db(migrated_engine) -> Generator[Session, None, None]:
         if migrated_engine.dialect.name == "postgresql":
             session.execute(
                 text(
-                    "TRUNCATE TABLE conversation_messages, conversations, "
+                    "TRUNCATE TABLE rate_limit_events, conversation_messages, conversations, "
                     "deliveries, delivery_partners, "
-                    "payment_webhook_events, payments, "
+                    "refund_audit_logs, refunds, payment_webhook_events, payments, "
                     "order_items, orders, confirmations, cart_items, carts, "
                     "dishes, restaurants, user_profiles, users CASCADE"
                 )
             )
         else:
             for table in (
+                "rate_limit_events",
                 "conversation_messages",
                 "conversations",
                 "deliveries",
                 "delivery_partners",
+                "refund_audit_logs",
+                "refunds",
                 "payment_webhook_events",
                 "payments",
                 "order_items",
@@ -219,19 +227,22 @@ def user_clean_db(seeded_engine) -> Generator[Session, None, None]:
         if seeded_engine.dialect.name == "postgresql":
             session.execute(
                 text(
-                    "TRUNCATE TABLE conversation_messages, conversations, "
+                    "TRUNCATE TABLE rate_limit_events, conversation_messages, conversations, "
                     "deliveries, delivery_partners, "
-                    "payment_webhook_events, payments, "
+                    "refund_audit_logs, refunds, payment_webhook_events, payments, "
                     "order_items, orders, confirmations, cart_items, carts, "
                     "user_profiles, users CASCADE"
                 )
             )
         else:
             for table in (
+                "rate_limit_events",
                 "conversation_messages",
                 "conversations",
                 "deliveries",
                 "delivery_partners",
+                "refund_audit_logs",
+                "refunds",
                 "payment_webhook_events",
                 "payments",
                 "order_items",

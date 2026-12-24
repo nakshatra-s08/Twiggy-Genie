@@ -10,9 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.auth.security import TokenVerificationError, decode_access_token
+from app.commerce.confirmation import ensure_utc
 from app.config import Settings, get_settings
 from app.database.connection import get_db
-from app.database.models import User
+from app.database.models import User, utc_now
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -47,6 +48,14 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user no longer exists or is inactive",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if user.is_eval and (
+        user.eval_expires_at is None or ensure_utc(user.eval_expires_at) <= utc_now()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Evaluation account has expired",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

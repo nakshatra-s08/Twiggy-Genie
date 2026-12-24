@@ -30,8 +30,11 @@ def _login(client: TestClient, email: str, password: str) -> str:
 
 
 def _make_customer_token(client: TestClient, *, city: str = "Bengaluru") -> str:
+    import os
+
     resp = client.post(
         "/api/eval/token",
+        headers={"X-Eval-Key": os.environ["EVAL_API_KEY"]},
         json={"diet": "veg", "allergens": [], "city": city, "budget": 600},
     )
     assert resp.status_code == 200, resp.text
@@ -83,7 +86,21 @@ def _first_veg_dish(session: Session, restaurant_id: str) -> Dish:
 
 @pytest.fixture()
 def ops_env(client: TestClient, user_clean_db: Session) -> dict[str, str]:
-    seed_operations(user_clean_db, reset_partner_status=True)
+    import secrets
+
+    pw_r1 = secrets.token_urlsafe(16)
+    pw_r2 = secrets.token_urlsafe(16)
+    pw_del = secrets.token_urlsafe(16)
+    seed_operations(
+        user_clean_db,
+        reset_partner_status=True,
+        app_env="test",
+        password_overrides={
+            "DEMO_OPERATOR_R001_PASSWORD": pw_r1,
+            "DEMO_OPERATOR_R002_PASSWORD": pw_r2,
+            "DEMO_DELIVERY_OPERATOR_PASSWORD": pw_del,
+        },
+    )
     # Ensure R001 and R002 are open for tests without modifying dataset files.
     for rid in ("R001", "R002"):
         r = user_clean_db.get(Restaurant, rid)
@@ -91,9 +108,9 @@ def ops_env(client: TestClient, user_clean_db: Session) -> dict[str, str]:
             r.is_open = True
     user_clean_db.commit()
     return {
-        "op_r001": _login(client, "operator.r001@twiggy-demo.example.com", "DemoOp!R001"),
-        "op_r002": _login(client, "operator.r002@twiggy-demo.example.com", "DemoOp!R002"),
-        "delivery_ops": _login(client, "delivery.ops@twiggy-demo.example.com", "DemoDelivery!2026"),
+        "op_r001": _login(client, "operator.r001@twiggy-demo.example.com", pw_r1),
+        "op_r002": _login(client, "operator.r002@twiggy-demo.example.com", pw_r2),
+        "delivery_ops": _login(client, "delivery.ops@twiggy-demo.example.com", pw_del),
         "cust_a": _make_customer_token(client, city="Bengaluru"),
         "cust_b": _make_customer_token(client, city="Bengaluru"),
     }

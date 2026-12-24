@@ -5,14 +5,17 @@ from __future__ import annotations
 import secrets
 import uuid
 
-from sqlalchemy import select
+from datetime import timedelta
+
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.schemas import EvalTokenRequest, LoginRequest, SignupRequest
 from app.auth.security import create_access_token, hash_password, verify_password
 from app.config import Settings
-from app.database.models import User, UserProfile
+from app.database.models import Order, User, UserProfile, utc_now
+from app.payments.models import Payment
 
 
 class EmailAlreadyExistsError(ValueError):
@@ -84,12 +87,15 @@ def create_eval_user_token(
     synthetic_email = f"eval-{unique_suffix}@eval.twiggy-genie.local"
     random_secret = secrets.token_urlsafe(32)
 
+    now = utc_now()
+    ttl_minutes = min(settings.eval_token_expire_minutes, settings.eval_account_ttl_minutes)
     user = User(
         email=synthetic_email,
         password_hash=hash_password(random_secret),
         full_name=f"Eval User {unique_suffix[:8]}",
         is_active=True,
         is_eval=True,
+        eval_expires_at=now + timedelta(minutes=ttl_minutes),
     )
     profile = UserProfile(
         user=user,
@@ -111,5 +117,37 @@ def create_eval_user_token(
         session.rollback()
         raise
 
-    token = create_access_token(user_id=user.id, settings=settings, is_eval=True)
+    token = create_access_token(
+        user_id=user.id,
+        settings=settings,
+        is_eval=True,
+        expires_minutes=ttl_minutes,
+    )
     return token, user
+
+
+def cleanup_expired_eval_accounts(session: Session) -> dict[str, int]:
+    """Delete expired eval accounts with no orders/payments; deactivate those with financial history."""
+    now = utc_now()
+    expired_users = list(
+        session.scalars(
+            select(User).where(
+                User.is_eval.is_(True),
+                or_(User.eval_expires_at.is_(None), User.eval_expires_at <= now),
+            )
+        ).all()
+    )
+    deleted = 0
+    deactivated = 0
+    for user in expired_users:
+        has_order = session.scalar(select(Order.id).where(Order.user_id == user.id)) is not None
+        has_payment = session.scalar(select(Payment.id).where(Payment.user_id == user.id)) is not None
+        if has_order or has_payment:
+            if user.is_active:
+                user.is_active = False
+                deactivated += 1
+        else:
+            session.delete(user)
+            deleted += 1
+    session.commit()
+    return {"deleted": deleted, "deactivated": deactivated, "scanned": len(expired_users)}
