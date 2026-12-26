@@ -4,7 +4,7 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 | A
 
 Repository: https://github.com/nakshatra-s08/Twiggy-Genie
 
-## Current Status: Phase 8 Complete (Customer Delivery Tracking & Real-Time SSE)
+## Current Status: Phase 10 Complete (Security Remediation & Deployment Preparation)
 
 Implemented:
 - **Phase 1:** FastAPI modular monolith, SQLAlchemy 2.x + Alembic on Neon PostgreSQL, dataset validation & idempotent seeding (`R001`–`R120`, `D0001`–`D3000`), Argon2id + JWT auth, user profiles, `POST /api/eval/token`.
@@ -14,6 +14,33 @@ Implemented:
 - **Phase 6 (`phase6/razorpay-payments`):** Separate Razorpay test-mode payment layer (`payments` & `payment_webhook_events`, `0004_phase6_payments`), REST API (`/api/payments/create`, `/api/payments/verify`, `/api/payments/{id}`, `/api/payments/webhook`), exact Decimal INR→paise conversion, separate HMAC-SHA256 verification for Checkout callbacks and raw-body webhooks, monotonic state machine, and `PLACED → ACCEPTED` payment gate.
 - **Phase 7 (`phase7/restaurant-delivery-engine`):** Role-scoped restaurant operations & simulated delivery engine (`0005_phase7_ops_delivery`), extended lifecycle (`PLACED → ACCEPTED → PREPARING → READY_FOR_PICKUP → OUT_FOR_DELIVERY → DELIVERED`, plus `REJECTED`/`CANCELLED`), `delivery_partners` (12 seeded demo partners across all 6 cities) & `deliveries` (unique order FK + partial unique active-partner index), Haversine nearest-partner assignment with `FOR UPDATE SKIP LOCKED`, honest pending-assignment state when no partner is available, deterministic pickup/transit/complete simulator, and dedicated `/restaurant/dashboard` & `/delivery/dashboard` views.
 - **Phase 8 (branch `phase8/customer-tracking-realtime`):** Customer tracking page (`/orders/:orderId/tracking`) with **Leaflet + OpenStreetMap** map (restaurant, destination, simulated delivery partner, dashed simplified route line), deterministic monotonic transit movement (`25% → 50% → 75% → 90% → 100%` via `POST /api/deliveries/{id}/advance-location`), dynamic non-negative simulated ETA range, authenticated SSE real-time updates (`GET /api/orders/{id}/events`) with automatic reconnect & deduplication, complete 8-stage timeline, and safe `Reorder` (`POST /api/orders/{id}/reorder`) enforcing live dietary/allergen guardrails on a fresh cart.
+- **Phases 9–10:** Persisted and disclosed delivery-location provenance and freshness; bounded delivery pagination; expiring, quota-limited evaluation accounts; shared PostgreSQL rate limits; durable refund obligations and recovery with reconciliation; and guarded migration downgrade behavior.
+
+## Local setup
+
+Use Python 3.12 and PostgreSQL. Keep `backend/.env` local and untracked:
+
+```bash
+cd backend
+if [ ! -x .venv/bin/python ]; then python3.12 -m venv .venv; fi
+.venv/bin/pip install -r requirements.txt
+if [ ! -f .env ]; then cp .env.example .env; fi
+# Set DATABASE_URL and a random JWT_SECRET_KEY in backend/.env if not already configured.
+.venv/bin/alembic upgrade head
+.venv/bin/uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+In a second terminal:
+
+```bash
+cd frontend
+npm ci
+if [ ! -f .env ]; then cp .env.example .env; fi
+# Leave VITE_API_BASE_URL blank for the local Vite proxy to localhost:8000.
+npm run dev
+```
+
+The authenticated MCP Streamable HTTP endpoint is `/mcp`; connect with a user's Bearer JWT. It exposes exactly eight tools and derives user scope from that token. For automated evaluation, enable `EVAL_TOKEN_ENABLED` only in the intended environment and set a private `EVAL_API_KEY`; request `POST /api/eval/token` with `X-Eval-Key`. Keep evaluation disabled for a public production environment unless explicitly required. Full variable definitions and hosted deployment steps are in [DEPLOYMENT.md](DEPLOYMENT.md) and [the final release audit](docs/FINAL_RELEASE_AUDIT.md).
 
 ### Demo Operations Accounts (Local/Test Only)
 
@@ -57,6 +84,7 @@ DEMO_DELIVERY_OPERATOR_PASSWORD="..." \
    ```
 
 See:
+- [docs/FINAL_RELEASE_AUDIT.md](docs/FINAL_RELEASE_AUDIT.md) — verified release findings, environment checklist, test evidence, and deployment steps.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — system architecture, schema, guardrails, SSE protocol, confirmation flow, and MCP tool reference.
 - [backend/README.md](backend/README.md) — backend setup, migrations, seeding, REST/SSE/MCP docs, and tests.
 - [frontend/README.md](frontend/README.md) — frontend local dev and production build instructions.

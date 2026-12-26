@@ -169,6 +169,9 @@ async def stream_order_events(
     # Authorize strictly before opening SSE stream (prevents cross-user event leakage).
     initial_snapshot = build_order_tracking_snapshot(db, order_id, current_user, settings)
     user_id = current_user.id
+    # Streaming can remain open for minutes. Release the request session's checked-out
+    # connection now; the generator opens short-lived sessions for each authoritative poll.
+    db.close()
     session_factory = get_session_factory()
 
     def _snapshot_sig(snap: OrderTrackingSnapshot) -> tuple:

@@ -1,5 +1,7 @@
 # Phase 11 — Staging Deployment & End-to-End Validation Report
 
+> Historical pre-deployment snapshot. Its “staging missing” and Render/Vercel “not deployed” statuses were superseded by the later [Final Deployment Report](FINAL_DEPLOYMENT_REPORT.md), which records a Railway staging deployment from commit `f621f2c`. It does not describe the current `release/final-submission` branch or establish that the current Render/Vercel blueprint is deployed.
+
 ## 1. Starting Git Branch, HEAD & Repository Safety
 - **Branch:** `phase10/security-remediation`
 - **HEAD:** `3c4f5fa6d96a3e90145ce11adffb57487ab25fc5`

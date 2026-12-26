@@ -1,5 +1,7 @@
 # Final Deployment Report — Twiggy Genie
 
+> Historical deployment snapshot from commit `f621f2c` on the Phase 10 branch. It records Railway staging, not the current local `release/final-submission` branch. See [FINAL_RELEASE_AUDIT.md](FINAL_RELEASE_AUDIT.md) for the current checkout's code/configuration verdict; no current Render/Vercel deployment is claimed there.
+
 ## Final Verdict: **`DEPLOYED — PARTIALLY VERIFIED`**
 
 Both the Twiggy Genie **frontend** and **backend** (REST API + Streamable HTTP MCP server + SSE) are deployed and live over HTTPS on **Railway**, backed by the isolated Neon PostgreSQL branch **`twiggy-staging`** at Alembic revision **`0006_phase10_audit_remediation`**.

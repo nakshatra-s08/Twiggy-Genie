@@ -34,6 +34,8 @@ cd backend
 .venv/bin/alembic upgrade head
 ```
 
+The Render web start command does **not** run migrations. Verify the target database identity and take a backup/snapshot first, then run this command as a separate reviewed release operation with the intended `DATABASE_URL`. Do not use the main database for staging or test migrations.
+
 Notes:
 - Always back up or snapshot the database before running migrations on production.
 - Downgrading `0005_phase7_ops_delivery` is intentionally blocked if orders exist in `READY_FOR_PICKUP` or `REJECTED`; transition or archive them first.
@@ -69,7 +71,7 @@ For `/api/orders/{order_id}/events` and `/api/agent/conversations/{id}/messages/
 
 ## 5. Edge Rate Limiting
 
-Process-local sliding-window rate limiters protect `/api/auth/signup`, `/api/auth/login`, and `/api/eval/token` as defense-in-depth. For public deployments, also configure rate limiting at the reverse proxy, CDN, or API gateway (and ensure your proxy overwrites/strips spoofed `X-Forwarded-For` headers).
+PostgreSQL-backed sliding-window rate limits protect `/api/auth/signup`, `/api/auth/login`, and `/api/eval/token` across workers. PostgreSQL checks serialize each client/bucket key; SQLite is for non-production use only. For public deployments, also configure rate limiting at the reverse proxy, CDN, or API gateway (and ensure your proxy overwrites/strips spoofed `X-Forwarded-For` headers).
 
 ## 6. Demo Operator Rotation & Removal
 

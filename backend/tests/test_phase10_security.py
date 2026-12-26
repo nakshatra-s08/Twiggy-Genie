@@ -7,6 +7,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import secrets
+import threading
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -684,6 +685,32 @@ def test_concurrent_eval_quota_enforced_atomically(
         monkeypatch.setenv("EVAL_RATE_LIMIT_PER_MINUTE", "200")
         get_settings.cache_clear()
         reset_all_rate_limiters(user_clean_db)
+
+
+def test_concurrent_db_rate_limit_is_atomic_per_client_key(user_clean_db: Session) -> None:
+    """Concurrent workers must not all pass the same count-then-insert limit."""
+    engine = user_clean_db.get_bind()
+    SessionFactory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    barrier = threading.Barrier(8)
+    key = f"rate-limit-race-{uuid.uuid4()}"
+
+    def _hit(_index: int) -> bool:
+        with SessionFactory() as session:
+            barrier.wait(timeout=10)
+            allowed, _retry_after = check_db_rate_limit(
+                session,
+                bucket="auth_login",
+                client_key=key,
+                max_requests=1,
+                window_seconds=60,
+            )
+            return allowed
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(_hit, range(8)))
+
+    assert outcomes.count(True) == 1
+    assert outcomes.count(False) == 7
 
 
 # --- 6. Restaurant order pagination, prod config & operator password rotation ---
