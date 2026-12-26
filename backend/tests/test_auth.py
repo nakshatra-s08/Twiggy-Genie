@@ -100,3 +100,44 @@ def test_me_returns_authenticated_user_and_profile(client: TestClient, clean_db)
     assert data["user"]["email"] == "carol@example.com"
     assert data["profile"]["user_id"] == data["user"]["id"]
     assert "password_hash" not in data["user"]
+
+
+def test_signup_validation_rejects_invalid_inputs(client: TestClient, clean_db) -> None:
+    bad_email = client.post("/api/auth/signup", json=_signup_payload("not-an-email"))
+    assert bad_email.status_code == 422
+
+    blank_name_payload = _signup_payload("blank@example.com")
+    blank_name_payload["full_name"] = "   "
+    assert client.post("/api/auth/signup", json=blank_name_payload).status_code == 422
+
+    short_pw = _signup_payload("short@example.com")
+    short_pw["password"] = "short"
+    assert client.post("/api/auth/signup", json=short_pw).status_code == 422
+
+    long_pw = _signup_payload("long@example.com")
+    long_pw["password"] = "a" * 129
+    assert client.post("/api/auth/signup", json=long_pw).status_code == 422
+
+    bad_budget = _signup_payload("budget@example.com")
+    bad_budget["default_budget"] = -10
+    assert client.post("/api/auth/signup", json=bad_budget).status_code == 422
+
+    zero_budget = _signup_payload("zero@example.com")
+    zero_budget["default_budget"] = 0
+    assert client.post("/api/auth/signup", json=zero_budget).status_code == 422
+
+
+def test_signup_trims_fields_and_accepts_optional_address_null(client: TestClient, clean_db) -> None:
+    payload = _signup_payload("  Trimmed@Example.com ")
+    payload["full_name"] = "  Aarav Mehta  "
+    payload["address"] = "   "
+    payload["default_budget"] = None
+    payload["latitude"] = None
+    payload["longitude"] = None
+    resp = client.post("/api/auth/signup", json=payload)
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["user"]["email"] == "trimmed@example.com"
+    assert body["user"]["full_name"] == "Aarav Mehta"
+    assert body["profile"]["address"] is None
+    assert body["profile"]["default_budget"] is None

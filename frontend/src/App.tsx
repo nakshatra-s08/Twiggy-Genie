@@ -17,6 +17,7 @@ import { AuthScreen } from "./components/AuthScreen";
 import { BrandMark } from "./components/BrandMark";
 import { CartPanel } from "./components/CartPanel";
 import { DeliveryDashboard } from "./components/DeliveryDashboard";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MarkdownMessage } from "./components/MarkdownMessage";
 import { OrderTrackingPage } from "./components/OrderTrackingPage";
 import { ProfileModal } from "./components/ProfileModal";
@@ -191,6 +192,12 @@ export default function App() {
       navigate("/restaurant/dashboard");
     } else if (auth.user.role === "delivery_operator") {
       navigate("/delivery/dashboard");
+    } else if (
+      ["/signup", "/register"].includes(window.location.pathname.replace(/\/+$/, "").toLowerCase()) ||
+      window.location.search.includes("mode=signup") ||
+      window.location.search.includes("mode=register")
+    ) {
+      navigate("/");
     }
   };
 
@@ -695,7 +702,14 @@ export default function App() {
   }
 
   if (!token || !user || !profile) {
-    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+    return (
+      <ErrorBoundary
+        title="Sign-in screen ran into a problem"
+        description="Reload to try signing in or creating your account again."
+      >
+        <AuthScreen onAuthenticated={handleAuthenticated} />
+      </ErrorBoundary>
+    );
   }
 
   if (pathname === "/restaurant/dashboard") {

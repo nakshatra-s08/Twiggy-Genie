@@ -1,7 +1,13 @@
-import { useState, type FormEvent } from "react";
-import { AlertCircle } from "lucide-react";
-import { api, ApiError } from "../services/api";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { AlertCircle, Eye, EyeOff } from "lucide-react";
+import { api } from "../services/api";
 import type { AuthResponse, DietType } from "../types";
+import {
+  formatAuthError,
+  getInitialAuthMode,
+  validateAuthForm,
+  type AuthMode,
+} from "../utils/authValidation";
 import { BrandMark } from "./BrandMark";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
@@ -14,9 +20,12 @@ const DIETS: { value: DietType; label: string }[] = [
 ];
 
 export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthResponse) => void }) {
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [mode, setMode] = useState<AuthMode>(() =>
+    getInitialAuthMode(window.location.pathname, window.location.search)
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [city, setCity] = useState("Bengaluru");
   const [diet, setDiet] = useState<DietType>("veg");
@@ -25,6 +34,34 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
   const [address, setAddress] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    const syncModeFromUrl = () => {
+      setMode(getInitialAuthMode(window.location.pathname, window.location.search));
+      setError(null);
+    };
+    window.addEventListener("popstate", syncModeFromUrl);
+    return () => window.removeEventListener("popstate", syncModeFromUrl);
+  }, []);
+
+  const switchMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    setError(null);
+    setShowPassword(false);
+    const url = new URL(window.location.href);
+    if (nextMode === "signup") {
+      if (!["/signup", "/register"].includes(url.pathname.replace(/\/+$/, "").toLowerCase())) {
+        url.searchParams.set("mode", "signup");
+      }
+    } else {
+      url.searchParams.delete("mode");
+      if (["/signup", "/register"].includes(url.pathname.replace(/\/+$/, "").toLowerCase())) {
+        url.pathname = "/";
+      }
+    }
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  };
 
   const toggleAllergen = (item: string) => {
     setAllergens((prev) =>
@@ -34,6 +71,23 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
+
+    const validationError = validateAuthForm({
+      mode,
+      email,
+      password,
+      fullName,
+      city,
+      budget,
+      address,
+    });
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    submittingRef.current = true;
     setError(null);
     setLoading(true);
     try {
@@ -55,11 +109,25 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
         onAuthenticated(res);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Unable to authenticate right now.");
+      setError(formatAuthError(err));
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
+
+  // On Create Account, opt out of browser address/email-alias autofill popups to avoid
+  // triggering Brave 158's CrBrowserMain EXC_BREAKPOINT/SIGTRAP crash in affected profiles.
+  const isSignup = mode === "signup";
+  const autofillGuardProps = isSignup
+    ? {
+        autoComplete: "off" as const,
+        "data-lpignore": "true",
+        "data-1p-ignore": "true",
+        "data-bwignore": "true",
+        "data-form-type": "other",
+      }
+    : {};
 
   return (
     <div
@@ -102,10 +170,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                 type="button"
                 role="tab"
                 aria-selected={mode === tab}
-                onClick={() => {
-                  setMode(tab);
-                  setError(null);
-                }}
+                onClick={() => switchMode(tab)}
                 className="rounded-md py-2 text-sm font-medium transition-colors"
                 style={{
                   backgroundColor: mode === tab ? "var(--surface)" : "transparent",
@@ -133,8 +198,13 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {mode === "signup" && (
+          <form
+            onSubmit={handleSubmit}
+            noValidate
+            autoComplete={isSignup ? "off" : "on"}
+            className="space-y-4"
+          >
+            {isSignup && (
               <div>
                 <label
                   htmlFor="auth-full-name"
@@ -147,8 +217,9 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                   id="auth-full-name"
                   name="full_name"
                   type="text"
-                  autoComplete="name"
                   required
+                  maxLength={150}
+                  {...autofillGuardProps}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Aarav Mehta"
@@ -175,8 +246,11 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                 name="email"
                 type="email"
                 required
-                autoComplete="email"
+                inputMode="email"
+                autoComplete={isSignup ? "off" : "email"}
                 spellCheck={false}
+                autoCapitalize="none"
+                {...(isSignup ? autofillGuardProps : {})}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
@@ -197,26 +271,44 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
               >
                 Password
               </label>
-              <input
-                id="auth-password"
-                name="password"
-                type="password"
-                required
-                minLength={mode === "signup" ? 8 : 1}
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "signup" ? "At least 8 characters" : "••••••••"}
-                className="w-full rounded-lg border px-3 py-2 text-sm"
-                style={{
-                  backgroundColor: "var(--bg)",
-                  borderColor: "var(--border)",
-                  color: "var(--ink)",
-                }}
-              />
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  name="password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={isSignup ? 8 : 1}
+                  maxLength={128}
+                  autoComplete={isSignup ? "off" : "current-password"}
+                  {...(isSignup ? autofillGuardProps : {})}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={isSignup ? "At least 8 characters" : "••••••••"}
+                  className="w-full rounded-lg border py-2 pl-3 pr-10 text-sm"
+                  style={{
+                    backgroundColor: "var(--bg)",
+                    borderColor: "var(--border)",
+                    color: "var(--ink)",
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                  className="absolute inset-y-0 right-0 flex items-center px-3"
+                  style={{ color: "var(--ink-muted)" }}
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
 
-            {mode === "signup" && (
+            {isSignup && (
               <>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -230,7 +322,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                     <select
                       id="auth-city"
                       name="city"
-                      autoComplete="address-level2"
+                      autoComplete="off"
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
                       className="w-full rounded-lg border px-3 py-2 text-sm"
@@ -260,6 +352,8 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                       name="default_budget"
                       type="number"
                       min="1"
+                      step="any"
+                      {...autofillGuardProps}
                       value={budget}
                       onChange={(e) => setBudget(e.target.value)}
                       placeholder="500"
@@ -332,9 +426,10 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
                   </label>
                   <input
                     id="auth-address"
-                    name="street-address"
+                    name="delivery_address"
                     type="text"
-                    autoComplete="street-address"
+                    maxLength={500}
+                    {...autofillGuardProps}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="Street, area, landmark"
@@ -357,9 +452,9 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (auth: AuthRe
             >
               {loading
                 ? "Please wait"
-                : mode === "login"
-                  ? "Sign in"
-                  : "Create account"}
+                : isSignup
+                  ? "Create account"
+                  : "Sign in"}
             </button>
           </form>
         </div>
