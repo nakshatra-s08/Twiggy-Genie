@@ -1,0 +1,105 @@
+# Render staging blueprint for Twiggy Genie (backend + scheduled jobs).
+# All secrets MUST be supplied in the Render Dashboard (sync: false).
+# NEVER use the main database URL or Razorpay Live Mode keys for staging.
+
+services:
+  - type: web
+    name: twiggy-genie-backend-staging
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.13"
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TRUSTED_PROXY_IPS
+        sync: false
+      - key: EVAL_TOKEN_ENABLED
+        value: "false"
+      - key: EVAL_API_KEY
+        sync: false
+      - key: EVAL_MAX_ACCOUNTS
+        value: "500"
+      - key: EVAL_RATE_LIMIT_PER_MINUTE
+        value: "10"
+      - key: EVAL_ACCOUNT_TTL_MINUTES
+        value: "120"
+      - key: AUTH_RATE_LIMIT_ENABLED
+        value: "true"
+      - key: SIGNUP_RATE_LIMIT_PER_MINUTE
+        value: "10"
+      - key: LOGIN_RATE_LIMIT_PER_MINUTE
+        value: "20"
+      - key: SSE_DB_POLL_SECONDS
+        value: "2.0"
+      - key: GPS_FRESHNESS_SECONDS
+        value: "60"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+
+  # Bounded refund recovery & reconciliation sweep (every 5 minutes).
+  - type: cron
+    name: twiggy-genie-recover-refunds-staging
+    runtime: python
+    rootDir: backend
+    schedule: "*/5 * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m scripts.recover_refunds --max-items 50 --max-attempts 5
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.13"
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+
+  # Evaluation account cleanup (hourly — deletes expired unused eval accounts, deactivates history).
+  - type: cron
+    name: twiggy-genie-cleanup-eval-users-staging
+    runtime: python
+    rootDir: backend
+    schedule: "0 * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m scripts.cleanup_eval_users
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.13"
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

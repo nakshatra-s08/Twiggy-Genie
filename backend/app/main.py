@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import logging
+import re
+import traceback
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -26,6 +29,39 @@ from app.database.connection import check_database_connection
 from app.delivery.router import router as delivery_router
 from app.mcp.server import build_mcp_asgi_app, create_mcp_server
 from app.payments.router import router as payments_router
+
+logger = logging.getLogger("twiggy.db")
+
+_REDACTED_URL_RE = re.compile(r"(postgres(?:ql)?(?:\+\w+)?://)[^\s@]+@", re.IGNORECASE)
+_REDACTED_SECRET_RE = re.compile(
+    r"(password|passwd|secret|token|authorization|api[_-]?key)\s*[:=]\s*[^\s,;]+",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_db_error_message(raw: str) -> str:
+    """Strip credentials, URLs, and parameter values from DB error messages."""
+    first_line = raw.splitlines()[0].strip() if raw else ""
+    first_line = _REDACTED_URL_RE.sub(r"\1[REDACTED]@", first_line)
+    first_line = _REDACTED_SECRET_RE.sub(r"\1=[REDACTED]", first_line)
+    return first_line[:300]
+
+
+def _format_safe_sqlalchemy_log(request: Request, exc: SQLAlchemyError) -> str:
+    """Format class, DBAPI orig error, path, and frame traceback without SQL parameters."""
+    orig = getattr(exc, "orig", None)
+    orig_type = type(orig).__name__ if orig is not None else "None"
+    safe_detail = _sanitize_db_error_message(str(orig) if orig is not None else "")
+    tb_frames = "".join(traceback.format_tb(exc.__traceback__)).strip()
+    header = (
+        f"Database error on {request.method} {request.url.path}: "
+        f"exc={type(exc).__name__} orig={orig_type}"
+    )
+    if safe_detail:
+        header += f" detail={safe_detail!r}"
+    if tb_frames:
+        return f"{header}\n{tb_frames}"
+    return header
 
 
 def _error_response(
@@ -115,8 +151,9 @@ def create_app() -> FastAPI:
 
     @application.exception_handler(SQLAlchemyError)
     async def sqlalchemy_exception_handler(
-        _request: Request, _exc: SQLAlchemyError
+        request: Request, exc: SQLAlchemyError
     ) -> JSONResponse:
+        logger.error("%s", _format_safe_sqlalchemy_log(request, exc))
         return _error_response(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "DATABASE_ERROR",
